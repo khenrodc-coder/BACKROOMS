@@ -65,6 +65,21 @@ const float MIN_STAMINA_TO_SPRINT = 1.0f;
 bool playerIsSprinting = false;
 bool gameOver = false;
 
+// Main menu and pause menu states.
+bool mainMenuActive = true;
+bool pauseMenuActive = false;
+bool controlsMenuActive = false;
+bool controlsFromPause = false;
+int mainMenuSelection = 0;
+int pauseMenuSelection = 0;
+
+// Edge detection prevents a held key from skipping multiple menu options.
+bool upKeyWasPressed = false;
+bool downKeyWasPressed = false;
+bool enterKeyWasPressed = false;
+bool escapeKeyWasPressed = false;
+bool restartKeyWasPressed = false;
+
 // Damage feedback timers.
 float damageFlashTimer = 0.0f;
 constexpr float DAMAGE_FLASH_DURATION = 0.38f;
@@ -651,6 +666,28 @@ void setupCeilingLights(unsigned int shader)
         << std::endl;
 }
 // ============================================================
+// MENU INPUT HELPERS
+// ============================================================
+
+bool keyJustPressed(int key, bool &wasPressed)
+{
+    const bool isPressed = glfwGetKey(window, key) == GLFW_PRESS;
+    const bool justPressed = isPressed && !wasPressed;
+    wasPressed = isPressed;
+    return justPressed;
+}
+
+void setMenuCursor(bool menuVisible)
+{
+    glfwSetInputMode(
+        window,
+        GLFW_CURSOR,
+        menuVisible ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
+
+    firstMouse = true;
+}
+
+// ============================================================
 // CAMERA DIRECTION
 // ============================================================
 
@@ -681,7 +718,7 @@ void mouseCallback(
     double xpos,
     double ypos)
 {
-    if (gameOver)
+    if (gameOver || mainMenuActive || pauseMenuActive || controlsMenuActive)
         return;
 
     if (firstMouse)
@@ -763,6 +800,10 @@ void restartGame()
     }
 
     gameOver = false;
+    mainMenuActive = false;
+    pauseMenuActive = false;
+    controlsMenuActive = false;
+    setMenuCursor(false);
     updatePlayerWindowTitle();
 
     std::cout << "[GAME] Level 0 restarted. Good luck.\n";
@@ -774,26 +815,126 @@ void restartGame()
 
 void processInput(float deltaTime)
 {
-    // During the death screen, freeze gameplay and accept only restart/exit.
+    const bool upPressed = keyJustPressed(GLFW_KEY_UP, upKeyWasPressed);
+    const bool downPressed = keyJustPressed(GLFW_KEY_DOWN, downKeyWasPressed);
+    const bool enterPressed = keyJustPressed(GLFW_KEY_ENTER, enterKeyWasPressed);
+    const bool escapePressed = keyJustPressed(GLFW_KEY_ESCAPE, escapeKeyWasPressed);
+    const bool restartPressed = keyJustPressed(GLFW_KEY_R, restartKeyWasPressed);
+
+    // Death screen: only restart or exit is allowed.
     if (gameOver)
     {
         playerIsSprinting = false;
-
-        if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS)
-        {
+        if (restartPressed)
             restartGame();
-        }
-        else if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
-        {
+        else if (escapePressed)
             glfwSetWindowShouldClose(window, true);
-        }
-
         return;
     }
 
-    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+    // Controls screen can be opened from either the main or pause menu.
+    if (controlsMenuActive)
     {
-        glfwSetWindowShouldClose(window, true);
+        if (escapePressed || enterPressed)
+        {
+            controlsMenuActive = false;
+            if (controlsFromPause)
+            {
+                pauseMenuActive = true;
+                setMenuCursor(true);
+            }
+            else
+            {
+                mainMenuActive = true;
+                setMenuCursor(true);
+            }
+        }
+        return;
+    }
+
+    // Main menu.
+    if (mainMenuActive)
+    {
+        if (upPressed)
+            mainMenuSelection = (mainMenuSelection + 2) % 3;
+        if (downPressed)
+            mainMenuSelection = (mainMenuSelection + 1) % 3;
+
+        if (enterPressed)
+        {
+            if (mainMenuSelection == 0)
+            {
+                // Starting from the title screen begins a fresh run.
+                restartGame();
+            }
+            else if (mainMenuSelection == 1)
+            {
+                controlsFromPause = false;
+                controlsMenuActive = true;
+            }
+            else
+            {
+                glfwSetWindowShouldClose(window, true);
+            }
+        }
+
+        if (escapePressed)
+            glfwSetWindowShouldClose(window, true);
+        return;
+    }
+
+    // Pause menu.
+    if (pauseMenuActive)
+    {
+        if (upPressed)
+            pauseMenuSelection = (pauseMenuSelection + 4) % 5;
+        if (downPressed)
+            pauseMenuSelection = (pauseMenuSelection + 1) % 5;
+
+        if (enterPressed)
+        {
+            switch (pauseMenuSelection)
+            {
+            case 0: // Resume
+                pauseMenuActive = false;
+                setMenuCursor(false);
+                break;
+            case 1: // Restart
+                restartGame();
+                break;
+            case 2: // Controls
+                controlsFromPause = true;
+                pauseMenuActive = false;
+                controlsMenuActive = true;
+                break;
+            case 3: // Main menu
+                pauseMenuActive = false;
+                mainMenuActive = true;
+                mainMenuSelection = 0;
+                setMenuCursor(true);
+                break;
+            case 4: // Exit
+                glfwSetWindowShouldClose(window, true);
+                break;
+            }
+        }
+
+        if (escapePressed)
+        {
+            pauseMenuActive = false;
+            setMenuCursor(false);
+        }
+        return;
+    }
+
+    // Active gameplay: ESC opens the pause menu instead of closing the game.
+    if (escapePressed)
+    {
+        pauseMenuActive = true;
+        pauseMenuSelection = 0;
+        playerIsSprinting = false;
+        setMenuCursor(true);
+        return;
     }
 
     // Flashlight toggle with F.
@@ -829,13 +970,10 @@ void processInput(float deltaTime)
 
     if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
         movement += forward;
-
     if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
         movement -= forward;
-
     if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
         movement -= right;
-
     if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
         movement += right;
 
@@ -843,7 +981,6 @@ void processInput(float deltaTime)
     const bool sprintKeyHeld =
         glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS;
 
-    // Sprint only while moving and while stamina is available.
     playerIsSprinting =
         isMoving && sprintKeyHeld &&
         playerStamina > MIN_STAMINA_TO_SPRINT;
@@ -871,20 +1008,12 @@ void processInput(float deltaTime)
     if (isMoving)
     {
         movement = glm::normalize(movement);
+        glm::vec3 nextPosition = cameraPosition + movement * velocity;
 
-        glm::vec3 nextPosition =
-            cameraPosition + movement * velocity;
-
-        // Prevent walking through maze walls.
         if (maze.canOccupy(nextPosition.x, cameraPosition.z))
-        {
             cameraPosition.x = nextPosition.x;
-        }
-
         if (maze.canOccupy(cameraPosition.x, nextPosition.z))
-        {
             cameraPosition.z = nextPosition.z;
-        }
     }
 
     cameraPosition.y = 1.6f;
@@ -1223,6 +1352,113 @@ void renderGameOverScreen()
     glEnable(GL_DEPTH_TEST);
 }
 
+void beginMenuOverlay()
+{
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(hudShader);
+    glUniform1i(
+        glGetUniformLocation(hudShader, "screenEffectEnabled"),
+        0);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    drawHudRectangle(
+        -1.0f, -1.0f, 1.0f, 1.0f,
+        glm::vec4(0.004f, 0.006f, 0.004f, 0.84f));
+}
+
+void endMenuOverlay()
+{
+    glDisable(GL_BLEND);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
+}
+
+void drawMenuOption(const std::string &label, float y, bool selected)
+{
+    if (selected)
+    {
+        drawHudRectangle(
+            -0.34f, y - 0.060f, 0.34f, y + 0.060f,
+            glm::vec4(0.55f, 0.43f, 0.12f, 0.30f));
+    }
+
+    drawHudTextCentered(
+        label, y, 0.0115f,
+        selected
+            ? glm::vec4(1.0f, 0.83f, 0.35f, 1.0f)
+            : glm::vec4(0.88f, 0.88f, 0.84f, 1.0f));
+}
+
+void renderMainMenu()
+{
+    beginMenuOverlay();
+
+    drawHudTextCentered(
+        "BACKROOMS", 0.48f, 0.027f,
+        glm::vec4(0.94f, 0.87f, 0.63f, 1.0f));
+    drawHudTextCentered(
+        "ENTER THE UNKNOWN", 0.30f, 0.009f,
+        glm::vec4(0.72f, 0.72f, 0.68f, 1.0f));
+
+    drawMenuOption("START GAME", 0.04f, mainMenuSelection == 0);
+    drawMenuOption("CONTROLS", -0.14f, mainMenuSelection == 1);
+    drawMenuOption("EXIT GAME", -0.32f, mainMenuSelection == 2);
+
+    drawHudTextCentered(
+        "UP DOWN SELECT ENTER CONFIRM", -0.70f, 0.0075f,
+        glm::vec4(0.60f, 0.60f, 0.57f, 1.0f));
+
+    endMenuOverlay();
+}
+
+void renderPauseMenu()
+{
+    beginMenuOverlay();
+
+    drawHudTextCentered(
+        "PAUSED", 0.43f, 0.026f,
+        glm::vec4(0.94f, 0.87f, 0.63f, 1.0f));
+
+    drawMenuOption("RESUME", 0.18f, pauseMenuSelection == 0);
+    drawMenuOption("RESTART", 0.02f, pauseMenuSelection == 1);
+    drawMenuOption("CONTROLS", -0.14f, pauseMenuSelection == 2);
+    drawMenuOption("MAIN MENU", -0.30f, pauseMenuSelection == 3);
+    drawMenuOption("EXIT GAME", -0.46f, pauseMenuSelection == 4);
+
+    drawHudTextCentered(
+        "UP DOWN SELECT ENTER CONFIRM", -0.76f, 0.0075f,
+        glm::vec4(0.60f, 0.60f, 0.57f, 1.0f));
+
+    endMenuOverlay();
+}
+
+void renderControlsMenu()
+{
+    beginMenuOverlay();
+
+    drawHudTextCentered(
+        "CONTROLS", 0.48f, 0.024f,
+        glm::vec4(0.94f, 0.87f, 0.63f, 1.0f));
+
+    drawHudTextCentered("WASD MOVE", 0.22f, 0.012f,
+                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
+    drawHudTextCentered("MOUSE LOOK", 0.06f, 0.012f,
+                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
+    drawHudTextCentered("SHIFT SPRINT", -0.10f, 0.012f,
+                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
+    drawHudTextCentered("F FLASHLIGHT", -0.26f, 0.012f,
+                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
+    drawHudTextCentered("ESC PAUSE", -0.42f, 0.012f,
+                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
+
+    drawHudTextCentered(
+        "PRESS ENTER TO RETURN", -0.72f, 0.0085f,
+        glm::vec4(0.72f, 0.72f, 0.68f, 1.0f));
+
+    endMenuOverlay();
+}
+
 void renderPlayerHud()
 {
     glDisable(GL_DEPTH_TEST);
@@ -1402,7 +1638,7 @@ int main()
         glfwSetInputMode(
             window,
             GLFW_CURSOR,
-            GLFW_CURSOR_DISABLED);
+            GLFW_CURSOR_NORMAL);
 
         if (!gladLoadGL((GLADloadfunc)glfwGetProcAddress))
         {
@@ -1467,7 +1703,9 @@ int main()
         std::cout << "MOUSE      - Look around\n";
         std::cout << "LEFT SHIFT - Sprint\n";
         std::cout << "F          - Toggle flashlight\n";
-        std::cout << "ESC        - Exit\n";
+        std::cout << "ESC        - Pause / Back\n";
+        std::cout << "UP/DOWN    - Navigate menus\n";
+        std::cout << "ENTER      - Select menu option\n";
         std::cout << "R          - Restart after death\n";
         std::cout << "====================================\n";
         std::cout << "OpenGL: " << glGetString(GL_VERSION) << "\n";
@@ -1500,7 +1738,11 @@ int main()
             processInput(deltaTime);
             audio.update(deltaTime);
 
-            if (!gameOver)
+            const bool gameplayActive =
+                !gameOver && !mainMenuActive &&
+                !pauseMenuActive && !controlsMenuActive;
+
+            if (gameplayActive)
             {
                 damageFlashTimer = std::max(
                     0.0f, damageFlashTimer - deltaTime);
@@ -1611,6 +1853,12 @@ int main()
 
             if (gameOver)
                 renderGameOverScreen();
+            else if (controlsMenuActive)
+                renderControlsMenu();
+            else if (mainMenuActive)
+                renderMainMenu();
+            else if (pauseMenuActive)
+                renderPauseMenu();
             else
                 renderPlayerHud();
 
