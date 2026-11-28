@@ -57,6 +57,37 @@ unsigned int ceilingTexture = 0;
 unsigned int lightTexture = 0;
 
 // ============================================================
+// FLUORESCENT LIGHT SETTINGS
+// ============================================================
+
+float calculateFluorescentIntensity(float time)
+{
+    // Subtle electrical fluctuations.
+    float intensity =
+        0.93f +
+        std::sin(time * 2.1f) * 0.025f +
+        std::sin(time * 5.7f) * 0.015f;
+
+    // Occasional fluorescent electrical flicker.
+    float cycle = std::fmod(time, 11.0f);
+
+    if (cycle > 5.0f && cycle < 5.12f)
+    {
+        intensity = 0.30f;
+    }
+    else if (cycle >= 5.12f && cycle < 5.17f)
+    {
+        intensity = 0.65f;
+    }
+    else if (cycle >= 5.17f && cycle < 5.23f)
+    {
+        intensity = 0.40f;
+    }
+
+    return glm::clamp(intensity, 0.25f, 1.0f);
+}
+
+// ============================================================
 // SHADER FILE LOADER
 // ============================================================
 
@@ -84,6 +115,7 @@ unsigned int compileShader(
     unsigned int shader = glCreateShader(type);
 
     const char *sourcePointer = source.c_str();
+
     glShaderSource(shader, 1, &sourcePointer, nullptr);
     glCompileShader(shader);
 
@@ -93,7 +125,12 @@ unsigned int compileShader(
     if (!success)
     {
         char infoLog[2048];
-        glGetShaderInfoLog(shader, sizeof(infoLog), nullptr, infoLog);
+
+        glGetShaderInfoLog(
+            shader,
+            sizeof(infoLog),
+            nullptr,
+            infoLog);
 
         glDeleteShader(shader);
 
@@ -128,6 +165,7 @@ unsigned int createShaderProgram()
 
     glAttachShader(program, vertexShader);
     glAttachShader(program, fragmentShader);
+
     glLinkProgram(program);
 
     int success = 0;
@@ -139,7 +177,12 @@ unsigned int createShaderProgram()
     if (!success)
     {
         char infoLog[2048];
-        glGetProgramInfoLog(program, sizeof(infoLog), nullptr, infoLog);
+
+        glGetProgramInfoLog(
+            program,
+            sizeof(infoLog),
+            nullptr,
+            infoLog);
 
         glDeleteProgram(program);
 
@@ -152,7 +195,7 @@ unsigned int createShaderProgram()
 
 // ============================================================
 // CUBE GEOMETRY
-// Position XYZ + Normal XYZ
+// Position XYZ + Normal XYZ + Texture UV
 // ============================================================
 
 void addFace(
@@ -163,15 +206,20 @@ void addFace(
     glm::vec3 d,
     glm::vec3 normal)
 {
-    // UVs span the face. The shader scales them in world units,
-    // allowing the texture to repeat instead of stretching.
     const glm::vec2 uvA(0.0f, 0.0f);
     const glm::vec2 uvB(1.0f, 0.0f);
     const glm::vec2 uvC(1.0f, 1.0f);
     const glm::vec2 uvD(0.0f, 1.0f);
 
-    const glm::vec3 points[] = {a, b, c, a, c, d};
-    const glm::vec2 uvs[] = {uvA, uvB, uvC, uvA, uvC, uvD};
+    const glm::vec3 points[] =
+        {
+            a, b, c,
+            a, c, d};
+
+    const glm::vec2 uvs[] =
+        {
+            uvA, uvB, uvC,
+            uvA, uvC, uvD};
 
     for (int i = 0; i < 6; ++i)
     {
@@ -196,40 +244,46 @@ void setupGeometry()
     float p = 0.5f;
 
     // Front
-    addFace(vertices,
-            {n, n, p}, {p, n, p},
-            {p, p, p}, {n, p, p},
-            {0, 0, 1});
+    addFace(
+        vertices,
+        {n, n, p}, {p, n, p},
+        {p, p, p}, {n, p, p},
+        {0, 0, 1});
 
     // Back
-    addFace(vertices,
-            {p, n, n}, {n, n, n},
-            {n, p, n}, {p, p, n},
-            {0, 0, -1});
+    addFace(
+        vertices,
+        {p, n, n}, {n, n, n},
+        {n, p, n}, {p, p, n},
+        {0, 0, -1});
 
     // Left
-    addFace(vertices,
-            {n, n, n}, {n, n, p},
-            {n, p, p}, {n, p, n},
-            {-1, 0, 0});
+    addFace(
+        vertices,
+        {n, n, n}, {n, n, p},
+        {n, p, p}, {n, p, n},
+        {-1, 0, 0});
 
     // Right
-    addFace(vertices,
-            {p, n, p}, {p, n, n},
-            {p, p, n}, {p, p, p},
-            {1, 0, 0});
+    addFace(
+        vertices,
+        {p, n, p}, {p, n, n},
+        {p, p, n}, {p, p, p},
+        {1, 0, 0});
 
     // Top
-    addFace(vertices,
-            {n, p, p}, {p, p, p},
-            {p, p, n}, {n, p, n},
-            {0, 1, 0});
+    addFace(
+        vertices,
+        {n, p, p}, {p, p, p},
+        {p, p, n}, {n, p, n},
+        {0, 1, 0});
 
     // Bottom
-    addFace(vertices,
-            {n, n, n}, {p, n, n},
-            {p, n, p}, {n, n, p},
-            {0, -1, 0});
+    addFace(
+        vertices,
+        {n, n, n}, {p, n, n},
+        {p, n, p}, {n, n, p},
+        {0, -1, 0});
 
     glGenVertexArrays(1, &VAO);
     glGenBuffers(1, &VBO);
@@ -247,19 +301,23 @@ void setupGeometry()
 
     // Position
     glVertexAttribPointer(
-        0, 3, GL_FLOAT, GL_FALSE, stride, (void *)0);
+        0, 3, GL_FLOAT, GL_FALSE,
+        stride, (void *)0);
+
     glEnableVertexAttribArray(0);
 
     // Normal
     glVertexAttribPointer(
-        1, 3, GL_FLOAT, GL_FALSE, stride,
-        (void *)(3 * sizeof(float)));
+        1, 3, GL_FLOAT, GL_FALSE,
+        stride, (void *)(3 * sizeof(float)));
+
     glEnableVertexAttribArray(1);
 
     // Texture coordinates
     glVertexAttribPointer(
-        2, 2, GL_FLOAT, GL_FALSE, stride,
-        (void *)(6 * sizeof(float)));
+        2, 2, GL_FLOAT, GL_FALSE,
+        stride, (void *)(6 * sizeof(float)));
+
     glEnableVertexAttribArray(2);
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -278,7 +336,10 @@ unsigned int loadBMPTexture(const std::string &path)
         throw std::runtime_error("Cannot open texture: " + path);
 
     unsigned char header[54] = {};
-    file.read(reinterpret_cast<char *>(header), sizeof(header));
+
+    file.read(
+        reinterpret_cast<char *>(header),
+        sizeof(header));
 
     if (!file || header[0] != 'B' || header[1] != 'M')
         throw std::runtime_error("Invalid BMP texture: " + path);
@@ -303,20 +364,26 @@ unsigned int loadBMPTexture(const std::string &path)
     const std::uint16_t bitsPerPixel = readU16(28);
     const std::uint32_t compression = readU32(30);
 
-    if (width <= 0 || height <= 0 ||
-        bitsPerPixel != 24 || compression != 0)
+    if (width <= 0 ||
+        height <= 0 ||
+        bitsPerPixel != 24 ||
+        compression != 0)
     {
         throw std::runtime_error(
             "Texture must be an uncompressed 24-bit BMP: " + path);
     }
 
     const std::size_t rowStride =
-        (static_cast<std::size_t>(width) * 3 + 3) & ~std::size_t(3);
+        (static_cast<std::size_t>(width) * 3 + 3) &
+        ~std::size_t(3);
 
     std::vector<unsigned char> pixels(
         rowStride * static_cast<std::size_t>(height));
 
-    file.seekg(static_cast<std::streamoff>(dataOffset), std::ios::beg);
+    file.seekg(
+        static_cast<std::streamoff>(dataOffset),
+        std::ios::beg);
+
     file.read(
         reinterpret_cast<char *>(pixels.data()),
         static_cast<std::streamsize>(pixels.size()));
@@ -324,12 +391,13 @@ unsigned int loadBMPTexture(const std::string &path)
     if (!file)
         throw std::runtime_error("Could not read BMP pixels: " + path);
 
-    // BMP stores pixels as BGR; OpenGL will be told to read BGR.
     unsigned int texture = 0;
+
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
     glTexImage2D(
         GL_TEXTURE_2D,
         0,
@@ -343,12 +411,28 @@ unsigned int loadBMPTexture(const std::string &path)
 
     glGenerateMipmap(GL_TEXTURE_2D);
 
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(
+        GL_TEXTURE_2D,
+        GL_TEXTURE_WRAP_S,
+        GL_REPEAT);
+
+    glTexParameteri(
+        GL_TEXTURE_2D,
+        GL_TEXTURE_WRAP_T,
+        GL_REPEAT);
+
+    glTexParameteri(
+        GL_TEXTURE_2D,
+        GL_TEXTURE_MIN_FILTER,
+        GL_LINEAR_MIPMAP_LINEAR);
+
+    glTexParameteri(
+        GL_TEXTURE_2D,
+        GL_TEXTURE_MAG_FILTER,
+        GL_LINEAR);
 
     glBindTexture(GL_TEXTURE_2D, 0);
+
     return texture;
 }
 
@@ -357,10 +441,17 @@ void loadEnvironmentTextures()
     const std::string texturePath =
         std::string(BACKROOMS_ASSET_DIR) + "/textures/";
 
-    wallpaperTexture = loadBMPTexture(texturePath + "wallpaper.bmp");
-    carpetTexture = loadBMPTexture(texturePath + "carpet.bmp");
-    ceilingTexture = loadBMPTexture(texturePath + "ceiling.bmp");
-    lightTexture = loadBMPTexture(texturePath + "light.bmp");
+    wallpaperTexture =
+        loadBMPTexture(texturePath + "wallpaper.bmp");
+
+    carpetTexture =
+        loadBMPTexture(texturePath + "carpet.bmp");
+
+    ceilingTexture =
+        loadBMPTexture(texturePath + "ceiling.bmp");
+
+    lightTexture =
+        loadBMPTexture(texturePath + "light.bmp");
 
     std::cout << "Environment textures loaded successfully.\n";
 }
@@ -375,9 +466,11 @@ void drawCube(
     glm::vec3 scale,
     glm::vec3 color,
     unsigned int texture,
-    glm::vec2 textureRepeat)
+    glm::vec2 textureRepeat,
+    bool emissive = false)
 {
     glm::mat4 model(1.0f);
+
     model = glm::translate(model, position);
     model = glm::scale(model, scale);
 
@@ -397,6 +490,11 @@ void drawCube(
         1,
         glm::value_ptr(textureRepeat));
 
+    // Tell the shader whether this surface emits light.
+    glUniform1i(
+        glGetUniformLocation(shader, "isEmissive"),
+        emissive ? 1 : 0);
+
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
 
@@ -415,6 +513,7 @@ void renderRoom(unsigned int shader)
         for (int col = 0; col < maze.getWidth(); col++)
         {
             auto position = maze.cellToWorld(row, col);
+
             const float x = position.first;
             const float z = position.second;
 
@@ -424,21 +523,27 @@ void renderRoom(unsigned int shader)
                 drawCube(
                     shader,
                     {x, -0.12f, z},
-                    {Maze::CELL_SIZE, 0.2f, Maze::CELL_SIZE},
+                    {Maze::CELL_SIZE,
+                     0.2f,
+                     Maze::CELL_SIZE},
                     {1.0f, 1.0f, 1.0f},
                     carpetTexture,
-                    {Maze::CELL_SIZE, Maze::CELL_SIZE});
+                    {Maze::CELL_SIZE,
+                     Maze::CELL_SIZE});
 
-                // Textured ceiling tiles.
+                // Textured ceiling.
                 drawCube(
                     shader,
                     {x, 4.05f, z},
-                    {Maze::CELL_SIZE, 0.2f, Maze::CELL_SIZE},
+                    {Maze::CELL_SIZE,
+                     0.2f,
+                     Maze::CELL_SIZE},
                     {1.0f, 1.0f, 1.0f},
                     ceilingTexture,
-                    {Maze::CELL_SIZE, Maze::CELL_SIZE});
+                    {Maze::CELL_SIZE,
+                     Maze::CELL_SIZE});
 
-                // Fluorescent diffuser panels.
+                // Fluorescent ceiling panels.
                 if (row % 6 == 1 && col % 6 == 1)
                 {
                     drawCube(
@@ -447,19 +552,23 @@ void renderRoom(unsigned int shader)
                         {1.3f, 0.04f, 1.3f},
                         {1.0f, 1.0f, 1.0f},
                         lightTexture,
-                        {1.0f, 1.0f});
+                        {1.0f, 1.0f},
+                        true);
                 }
             }
             else
             {
-                // Textured yellow wallpaper wall blocks.
+                // Textured yellow wallpaper walls.
                 drawCube(
                     shader,
                     {x, 2.0f, z},
-                    {Maze::CELL_SIZE, Maze::WALL_HEIGHT, Maze::CELL_SIZE},
+                    {Maze::CELL_SIZE,
+                     Maze::WALL_HEIGHT,
+                     Maze::CELL_SIZE},
                     {1.0f, 1.0f, 1.0f},
                     wallpaperTexture,
-                    {Maze::CELL_SIZE, Maze::WALL_HEIGHT});
+                    {Maze::CELL_SIZE,
+                     Maze::WALL_HEIGHT});
             }
         }
     }
@@ -519,7 +628,6 @@ void mouseCallback(
     cameraYaw += xOffset;
     cameraPitch += yOffset;
 
-    // Prevent camera from flipping upside down
     cameraPitch = glm::clamp(
         cameraPitch,
         -89.0f,
@@ -551,7 +659,7 @@ void processInput(float deltaTime)
         glfwSetWindowShouldClose(window, true);
     }
 
-    // Flashlight toggle with F
+    // Flashlight toggle with F.
     if (glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS)
     {
         if (!flashlightKeyPressed)
@@ -578,7 +686,6 @@ void processInput(float deltaTime)
 
     float velocity = currentSpeed * deltaTime;
 
-    // Horizontal forward direction
     glm::vec3 forward(
         cameraFront.x,
         0.0f,
@@ -587,7 +694,6 @@ void processInput(float deltaTime)
     if (glm::length(forward) > 0.001f)
         forward = glm::normalize(forward);
 
-    // Horizontal right direction
     glm::vec3 right = glm::normalize(
         glm::cross(forward, cameraUp));
 
@@ -624,7 +730,6 @@ void processInput(float deltaTime)
         }
     }
 
-    // Keep player at standing height.
     cameraPosition.y = 1.6f;
 }
 
@@ -638,11 +743,13 @@ int main()
     {
         if (!glfwInit())
         {
-            throw std::runtime_error("Failed to initialize GLFW.");
+            throw std::runtime_error(
+                "Failed to initialize GLFW.");
         }
 
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+
         glfwWindowHint(
             GLFW_OPENGL_PROFILE,
             GLFW_OPENGL_CORE_PROFILE);
@@ -657,7 +764,9 @@ int main()
         if (!window)
         {
             glfwTerminate();
-            throw std::runtime_error("Failed to create game window.");
+
+            throw std::runtime_error(
+                "Failed to create game window.");
         }
 
         glfwMakeContextCurrent(window);
@@ -670,7 +779,6 @@ int main()
             window,
             mouseCallback);
 
-        // Capture mouse cursor
         glfwSetInputMode(
             window,
             GLFW_CURSOR,
@@ -681,24 +789,23 @@ int main()
             glfwDestroyWindow(window);
             glfwTerminate();
 
-            throw std::runtime_error("Failed to initialize GLAD.");
+            throw std::runtime_error(
+                "Failed to initialize GLAD.");
         }
 
         glViewport(0, 0, WIDTH, HEIGHT);
 
         glEnable(GL_DEPTH_TEST);
-
-        // Keep both sides visible
         glDisable(GL_CULL_FACE);
 
         unsigned int shader = createShaderProgram();
 
         setupGeometry();
 
-        // Load the Level 0 environment textures once at startup.
+        // Load environment textures once.
         loadEnvironmentTextures();
 
-        // Generate the procedural maze
+        // Generate procedural maze.
         maze.generate();
 
         auto spawn = maze.cellToWorld(1, 1);
@@ -708,9 +815,11 @@ int main()
             1.6f,
             spawn.second);
 
-        std::cout << "Procedural maze generated: "
-                  << maze.getWidth() << " x "
-                  << maze.getHeight() << std::endl;
+        std::cout
+            << "Procedural maze generated: "
+            << maze.getWidth() << " x "
+            << maze.getHeight()
+            << std::endl;
 
         std::cout << "\n";
         std::cout << "====================================\n";
@@ -724,6 +833,7 @@ int main()
         std::cout << "====================================\n";
         std::cout << "OpenGL: " << glGetString(GL_VERSION) << "\n";
         std::cout << "Flashlight: ON\n";
+        std::cout << "Fluorescent lighting: ON\n";
         std::cout << "====================================\n\n";
 
         float lastFrame = 0.0f;
@@ -733,11 +843,15 @@ int main()
             float currentFrame =
                 static_cast<float>(glfwGetTime());
 
-            float deltaTime = currentFrame - lastFrame;
+            float deltaTime =
+                currentFrame - lastFrame;
+
             lastFrame = currentFrame;
 
-            // Prevent large movement after a pause or lag spike.
-            deltaTime = glm::clamp(deltaTime, 0.0f, 0.05f);
+            deltaTime = glm::clamp(
+                deltaTime,
+                0.0f,
+                0.05f);
 
             processInput(deltaTime);
 
@@ -753,18 +867,30 @@ int main()
 
             glUseProgram(shader);
 
-            // The environment texture is bound to texture unit 0.
+            // Texture unit 0.
             glUniform1i(
-                glGetUniformLocation(shader, "environmentTexture"),
+                glGetUniformLocation(
+                    shader,
+                    "environmentTexture"),
                 0);
 
-            // Camera view
+            // Update fluorescent flickering.
+            float fluorescentIntensity =
+                calculateFluorescentIntensity(currentFrame);
+
+            glUniform1f(
+                glGetUniformLocation(
+                    shader,
+                    "roomLightIntensity"),
+                fluorescentIntensity);
+
+            // Camera view.
             glm::mat4 view = glm::lookAt(
                 cameraPosition,
                 cameraPosition + cameraFront,
                 cameraUp);
 
-            // Projection
+            // Projection.
             glm::mat4 projection = glm::perspective(
                 glm::radians(75.0f),
                 static_cast<float>(WIDTH) /
@@ -784,26 +910,30 @@ int main()
                 GL_FALSE,
                 glm::value_ptr(projection));
 
-            // Existing room lighting
+            // Room lighting position.
             glUniform3f(
                 glGetUniformLocation(shader, "lightPos"),
                 0.0f,
                 3.8f,
                 -5.0f);
 
-            // Flashlight follows the camera
+            // Flashlight follows camera.
             glUniform3fv(
                 glGetUniformLocation(shader, "viewPos"),
                 1,
                 glm::value_ptr(cameraPosition));
 
             glUniform3fv(
-                glGetUniformLocation(shader, "flashlightDirection"),
+                glGetUniformLocation(
+                    shader,
+                    "flashlightDirection"),
                 1,
                 glm::value_ptr(cameraFront));
 
             glUniform1i(
-                glGetUniformLocation(shader, "flashlightEnabled"),
+                glGetUniformLocation(
+                    shader,
+                    "flashlightEnabled"),
                 flashlightEnabled ? 1 : 0);
 
             renderRoom(shader);
@@ -812,11 +942,13 @@ int main()
             glfwPollEvents();
         }
 
+        // Cleanup textures.
         glDeleteTextures(1, &wallpaperTexture);
         glDeleteTextures(1, &carpetTexture);
         glDeleteTextures(1, &ceilingTexture);
         glDeleteTextures(1, &lightTexture);
 
+        // Cleanup geometry and shader.
         glDeleteVertexArrays(1, &VAO);
         glDeleteBuffers(1, &VBO);
         glDeleteProgram(shader);
@@ -828,8 +960,10 @@ int main()
     }
     catch (const std::exception &error)
     {
-        std::cerr << "\nBACKROOMS ERROR:\n"
-                  << error.what() << std::endl;
+        std::cerr
+            << "\nBACKROOMS ERROR:\n"
+            << error.what()
+            << std::endl;
 
         if (window)
             glfwDestroyWindow(window);
