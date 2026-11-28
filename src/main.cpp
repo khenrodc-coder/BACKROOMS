@@ -66,6 +66,39 @@ const float MIN_STAMINA_TO_SPRINT = 1.0f;
 bool playerIsSprinting = false;
 bool gameOver = false;
 
+// ============================================================
+// STAGE 6 - INVENTORY AND SURVIVAL
+// ============================================================
+
+enum class PickupType
+{
+    Medkit,
+    Battery
+};
+
+struct SurvivalPickup
+{
+    PickupType type;
+    glm::vec3 position;
+    bool collected = false;
+};
+
+std::vector<SurvivalPickup> survivalPickups;
+int medkitCount = 0;
+int batteryCount = 0;
+bool inventoryOpen = false;
+
+float flashlightBattery = 100.0f;
+const float MAX_FLASHLIGHT_BATTERY = 100.0f;
+const float FLASHLIGHT_DRAIN_RATE = 3.5f;
+const float MEDKIT_HEAL_AMOUNT = 45.0f;
+const float BATTERY_RESTORE_AMOUNT = 55.0f;
+
+bool inventoryKeyWasPressed = false;
+bool interactKeyWasPressed = false;
+bool medkitKeyWasPressed = false;
+bool batteryKeyWasPressed = false;
+
 // Main menu and pause menu states.
 bool mainMenuActive = true;
 bool pauseMenuActive = false;
@@ -685,6 +718,247 @@ void drawCube(
 }
 
 // ============================================================
+// STAGE 6 - INVENTORY AND SURVIVAL HELPERS
+// ============================================================
+
+void spawnSurvivalPickups()
+{
+    survivalPickups.clear();
+
+    std::vector<std::pair<int, int>> availableCells;
+
+    for (int row = 0; row < maze.getHeight(); ++row)
+    {
+        for (int col = 0; col < maze.getWidth(); ++col)
+        {
+            if (!maze.isWalkable(row, col))
+                continue;
+
+            // Keep the starting cell clear so the player does not collect
+            // everything immediately after starting or restarting.
+            if (row == 1 && col == 1)
+                continue;
+
+            availableCells.emplace_back(row, col);
+        }
+    }
+
+    std::shuffle(
+        availableCells.begin(),
+        availableCells.end(),
+        horrorRandomGenerator);
+
+    const int medkitAmount = std::min(6, static_cast<int>(availableCells.size()));
+    const int batteryAmount = std::min(
+        8,
+        std::max(0, static_cast<int>(availableCells.size()) - medkitAmount));
+
+    int cellIndex = 0;
+
+    for (int i = 0; i < medkitAmount; ++i)
+    {
+        const auto cell = availableCells[cellIndex++];
+        const auto world = maze.cellToWorld(cell.first, cell.second);
+
+        survivalPickups.push_back({PickupType::Medkit,
+                                   glm::vec3(world.first, 0.34f, world.second),
+                                   false});
+    }
+
+    for (int i = 0; i < batteryAmount; ++i)
+    {
+        const auto cell = availableCells[cellIndex++];
+        const auto world = maze.cellToWorld(cell.first, cell.second);
+
+        survivalPickups.push_back({PickupType::Battery,
+                                   glm::vec3(world.first, 0.30f, world.second),
+                                   false});
+    }
+
+    std::cout << "[SURVIVAL] Spawned "
+              << medkitAmount << " medkits and "
+              << batteryAmount << " batteries.\\n";
+}
+
+int findNearbyPickup()
+{
+    int nearestIndex = -1;
+    float nearestDistanceSquared = 2.4f * 2.4f;
+
+    for (int i = 0; i < static_cast<int>(survivalPickups.size()); ++i)
+    {
+        const SurvivalPickup &pickup = survivalPickups[i];
+
+        if (pickup.collected)
+            continue;
+
+        const float dx = pickup.position.x - cameraPosition.x;
+        const float dz = pickup.position.z - cameraPosition.z;
+        const float distanceSquared = dx * dx + dz * dz;
+
+        if (distanceSquared < nearestDistanceSquared)
+        {
+            nearestDistanceSquared = distanceSquared;
+            nearestIndex = i;
+        }
+    }
+
+    return nearestIndex;
+}
+
+void collectNearbyPickup()
+{
+    const int pickupIndex = findNearbyPickup();
+
+    if (pickupIndex < 0)
+    {
+        std::cout << "[SURVIVAL] No item nearby.\\n";
+        return;
+    }
+
+    SurvivalPickup &pickup = survivalPickups[pickupIndex];
+    pickup.collected = true;
+
+    if (pickup.type == PickupType::Medkit)
+    {
+        ++medkitCount;
+        std::cout << "[INVENTORY] Medkit collected. Medkits: "
+                  << medkitCount << "\\n";
+    }
+    else
+    {
+        ++batteryCount;
+        std::cout << "[INVENTORY] Battery collected. Batteries: "
+                  << batteryCount << "\\n";
+    }
+}
+
+void useMedkit()
+{
+    if (medkitCount <= 0)
+    {
+        std::cout << "[INVENTORY] You do not have a medkit.\\n";
+        return;
+    }
+
+    if (playerHealth >= MAX_PLAYER_HEALTH)
+    {
+        std::cout << "[INVENTORY] Your health is already full.\\n";
+        return;
+    }
+
+    --medkitCount;
+    playerHealth = std::min(
+        MAX_PLAYER_HEALTH,
+        playerHealth + MEDKIT_HEAL_AMOUNT);
+
+    std::cout << "[SURVIVAL] Medkit used. Health: "
+              << static_cast<int>(playerHealth)
+              << "/100. Medkits left: " << medkitCount << "\\n";
+}
+
+void useBattery()
+{
+    if (batteryCount <= 0)
+    {
+        std::cout << "[INVENTORY] You do not have a battery.\\n";
+        return;
+    }
+
+    if (flashlightBattery >= MAX_FLASHLIGHT_BATTERY)
+    {
+        std::cout << "[INVENTORY] Flashlight battery is already full.\\n";
+        return;
+    }
+
+    --batteryCount;
+    flashlightBattery = std::min(
+        MAX_FLASHLIGHT_BATTERY,
+        flashlightBattery + BATTERY_RESTORE_AMOUNT);
+
+    std::cout << "[SURVIVAL] Battery used. Flashlight charge: "
+              << static_cast<int>(flashlightBattery)
+              << "%. Batteries left: " << batteryCount << "\\n";
+}
+
+void updateFlashlightBattery(float deltaTime)
+{
+    if (!flashlightEnabled)
+        return;
+
+    flashlightBattery = std::max(
+        0.0f,
+        flashlightBattery - FLASHLIGHT_DRAIN_RATE * deltaTime);
+
+    if (flashlightBattery <= 0.0f)
+    {
+        flashlightEnabled = false;
+        std::cout << "[SURVIVAL] Flashlight battery depleted. Find a battery.\\n";
+    }
+}
+
+void renderSurvivalPickups(unsigned int shader)
+{
+    for (const SurvivalPickup &pickup : survivalPickups)
+    {
+        if (pickup.collected)
+            continue;
+
+        if (pickup.type == PickupType::Medkit)
+        {
+            // Red medical case with a bright white medical cross.
+            drawCube(
+                shader,
+                pickup.position,
+                {0.48f, 0.34f, 0.38f},
+                {0.90f, 0.035f, 0.025f},
+                lightTexture,
+                {1.0f, 1.0f},
+                true);
+
+            drawCube(
+                shader,
+                pickup.position + glm::vec3(0.0f, 0.18f, 0.0f),
+                {0.12f, 0.025f, 0.30f},
+                {1.0f, 1.0f, 1.0f},
+                lightTexture,
+                {1.0f, 1.0f},
+                true);
+
+            drawCube(
+                shader,
+                pickup.position + glm::vec3(0.0f, 0.18f, 0.0f),
+                {0.30f, 0.025f, 0.12f},
+                {1.0f, 1.0f, 1.0f},
+                lightTexture,
+                {1.0f, 1.0f},
+                true);
+        }
+        else
+        {
+            // Cyan battery pack with a small raised positive terminal.
+            drawCube(
+                shader,
+                pickup.position,
+                {0.28f, 0.48f, 0.28f},
+                {0.025f, 0.72f, 1.0f},
+                lightTexture,
+                {1.0f, 1.0f},
+                true);
+
+            drawCube(
+                shader,
+                pickup.position + glm::vec3(0.0f, 0.25f, 0.0f),
+                {0.13f, 0.06f, 0.16f},
+                {0.75f, 0.90f, 1.0f},
+                lightTexture,
+                {1.0f, 1.0f},
+                true);
+        }
+    }
+}
+
+// ============================================================
 // BACKROOMS ENVIRONMENT
 // ============================================================
 
@@ -933,6 +1207,14 @@ void restartGame()
     playerIsSprinting = false;
     damageFlashTimer = 0.0f;
 
+    // Start a fresh survival run with full flashlight charge and empty inventory.
+    medkitCount = 0;
+    batteryCount = 0;
+    flashlightBattery = MAX_FLASHLIGHT_BATTERY;
+    flashlightEnabled = true;
+    inventoryOpen = false;
+    spawnSurvivalPickups();
+
     // Clear temporary horror effects when a new run begins.
     horrorEventTimer = 0.0f;
     nextHorrorEventTime = randomHorrorFloat(22.0f, 35.0f);
@@ -969,6 +1251,10 @@ void processInput(float deltaTime)
     const bool enterPressed = keyJustPressed(GLFW_KEY_ENTER, enterKeyWasPressed);
     const bool escapePressed = keyJustPressed(GLFW_KEY_ESCAPE, escapeKeyWasPressed);
     const bool restartPressed = keyJustPressed(GLFW_KEY_R, restartKeyWasPressed);
+    const bool tabPressed = keyJustPressed(GLFW_KEY_TAB, inventoryKeyWasPressed);
+    const bool interactPressed = keyJustPressed(GLFW_KEY_E, interactKeyWasPressed);
+    const bool medkitPressed = keyJustPressed(GLFW_KEY_H, medkitKeyWasPressed);
+    const bool batteryPressed = keyJustPressed(GLFW_KEY_B, batteryKeyWasPressed);
 
     // Death screen: only restart or exit is allowed.
     if (gameOver)
@@ -978,6 +1264,25 @@ void processInput(float deltaTime)
             restartGame();
         else if (escapePressed)
             glfwSetWindowShouldClose(window, true);
+        return;
+    }
+
+    // Inventory pauses movement and enemy updates until it is closed.
+    if (inventoryOpen)
+    {
+        if (tabPressed || escapePressed)
+        {
+            inventoryOpen = false;
+            setMenuCursor(false);
+        }
+        else
+        {
+            if (medkitPressed)
+                useMedkit();
+
+            if (batteryPressed)
+                useBattery();
+        }
         return;
     }
 
@@ -1086,17 +1391,37 @@ void processInput(float deltaTime)
         return;
     }
 
-    // Flashlight toggle with F.
+    // Open inventory with TAB.
+    if (tabPressed)
+    {
+        inventoryOpen = true;
+        playerIsSprinting = false;
+        setMenuCursor(true);
+        return;
+    }
+
+    // Collect the nearest item with E when close enough.
+    if (interactPressed)
+        collectNearbyPickup();
+
+    // Flashlight toggle with F. A depleted flashlight cannot be switched on.
     if (glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS)
     {
         if (!flashlightKeyPressed)
         {
-            flashlightEnabled = !flashlightEnabled;
-            flashlightKeyPressed = true;
+            if (!flashlightEnabled && flashlightBattery <= 0.0f)
+            {
+                std::cout << "[SURVIVAL] No flashlight charge. Use a battery.\n";
+            }
+            else
+            {
+                flashlightEnabled = !flashlightEnabled;
+                std::cout << "Flashlight: "
+                          << (flashlightEnabled ? "ON" : "OFF")
+                          << std::endl;
+            }
 
-            std::cout << "Flashlight: "
-                      << (flashlightEnabled ? "ON" : "OFF")
-                      << std::endl;
+            flashlightKeyPressed = true;
         }
     }
     else
@@ -1455,6 +1780,30 @@ std::array<std::string, 7> getBitmapGlyph(char character)
         return {"10001", "10001", "01010", "00100", "00100", "00100", "00100"};
     case 'Z':
         return {"11111", "00001", "00010", "00100", "01000", "10000", "11111"};
+    case '0':
+        return {"01110", "10001", "10011", "10101", "11001", "10001", "01110"};
+    case '1':
+        return {"00100", "01100", "00100", "00100", "00100", "00100", "01110"};
+    case '2':
+        return {"01110", "10001", "00001", "00010", "00100", "01000", "11111"};
+    case '3':
+        return {"11110", "00001", "00001", "01110", "00001", "00001", "11110"};
+    case '4':
+        return {"00010", "00110", "01010", "10010", "11111", "00010", "00010"};
+    case '5':
+        return {"11111", "10000", "10000", "11110", "00001", "00001", "11110"};
+    case '6':
+        return {"01110", "10000", "10000", "11110", "10001", "10001", "01110"};
+    case '7':
+        return {"11111", "00001", "00010", "00100", "01000", "01000", "01000"};
+    case '8':
+        return {"01110", "10001", "10001", "01110", "10001", "10001", "01110"};
+    case '9':
+        return {"01110", "10001", "10001", "01111", "00001", "00001", "01110"};
+    case ':':
+        return {"00000", "00100", "00100", "00000", "00100", "00100", "00000"};
+    case '%':
+        return {"11001", "11010", "00100", "01000", "10110", "00110", "00000"};
     default:
         return {"00000", "00000", "00000", "00000", "00000", "00000", "00000"};
     }
@@ -1643,6 +1992,47 @@ void renderControlsMenu()
     endMenuOverlay();
 }
 
+void renderInventory()
+{
+    beginMenuOverlay();
+
+    drawHudTextCentered(
+        "INVENTORY", 0.48f, 0.026f,
+        glm::vec4(0.94f, 0.87f, 0.63f, 1.0f));
+
+    drawHudTextCentered(
+        "MEDKITS", 0.22f, 0.014f,
+        glm::vec4(0.95f, 0.95f, 0.92f, 1.0f));
+    drawHudTextCentered(
+        std::to_string(medkitCount), 0.08f, 0.013f,
+        glm::vec4(1.0f, 0.45f, 0.40f, 1.0f));
+
+    drawHudTextCentered(
+        "BATTERIES", -0.10f, 0.014f,
+        glm::vec4(0.95f, 0.95f, 0.92f, 1.0f));
+    drawHudTextCentered(
+        std::to_string(batteryCount), -0.24f, 0.013f,
+        glm::vec4(0.35f, 0.85f, 1.0f, 1.0f));
+
+    drawHudTextCentered(
+        "FLASHLIGHT CHARGE " +
+            std::to_string(static_cast<int>(flashlightBattery)) + "%",
+        -0.39f, 0.0085f,
+        glm::vec4(0.45f, 0.88f, 1.0f, 1.0f));
+
+    drawHudTextCentered(
+        "H USE MEDKIT", -0.52f, 0.0095f,
+        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
+    drawHudTextCentered(
+        "B USE BATTERY", -0.65f, 0.0095f,
+        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
+    drawHudTextCentered(
+        "TAB OR ESC CLOSE", -0.81f, 0.0080f,
+        glm::vec4(0.72f, 0.72f, 0.68f, 1.0f));
+
+    endMenuOverlay();
+}
+
 void renderPlayerHud()
 {
     glDisable(GL_DEPTH_TEST);
@@ -1727,6 +2117,32 @@ void renderPlayerHud()
         barLeft + (barRight - barLeft) * staminaRatio,
         0.805f + barHeight,
         glm::vec4(0.12f, 0.62f, 0.95f, 1.0f));
+
+    // Flashlight charge bar.
+    const float batteryRatio = glm::clamp(
+        flashlightBattery / MAX_FLASHLIGHT_BATTERY, 0.0f, 1.0f);
+
+    drawHudRectangle(
+        barLeft, 0.735f, barRight, 0.735f + barHeight,
+        glm::vec4(0.055f, 0.055f, 0.055f, 1.0f));
+    drawHudRectangle(
+        barLeft, 0.735f,
+        barLeft + (barRight - barLeft) * batteryRatio,
+        0.735f + barHeight,
+        glm::vec4(0.12f, 0.78f, 0.90f, 1.0f));
+
+    const int nearbyPickup = findNearbyPickup();
+    if (nearbyPickup >= 0)
+    {
+        const std::string prompt =
+            survivalPickups[nearbyPickup].type == PickupType::Medkit
+                ? "PRESS E TO COLLECT MEDKIT"
+                : "PRESS E TO COLLECT BATTERY";
+
+        drawHudTextCentered(
+            prompt, -0.82f, 0.0085f,
+            glm::vec4(1.0f, 0.91f, 0.63f, 1.0f));
+    }
 
     glBindVertexArray(0);
     glEnable(GL_DEPTH_TEST);
@@ -1854,6 +2270,9 @@ int main()
         // Generate procedural maze.
         maze.generate();
 
+        // Place the collectible survival supplies throughout the maze.
+        spawnSurvivalPickups();
+
         // Initialize local fluorescent light sources.
         setupCeilingLights(shader);
 
@@ -1923,13 +2342,14 @@ int main()
 
             const bool gameplayActive =
                 !gameOver && !mainMenuActive &&
-                !pauseMenuActive && !controlsMenuActive;
+                !pauseMenuActive && !controlsMenuActive && !inventoryOpen;
 
             if (gameplayActive)
             {
                 // Random audio and visual horror events only advance during play.
                 audio.update(deltaTime);
                 updateHorrorEvents(deltaTime);
+                updateFlashlightBattery(deltaTime);
 
                 damageFlashTimer = std::max(
                     0.0f, damageFlashTimer - deltaTime);
@@ -2040,6 +2460,7 @@ int main()
                 flashlightEnabled ? 1 : 0);
 
             renderRoom(shader);
+            renderSurvivalPickups(shader);
             renderBackroomsEntity(shader);
             renderHorrorSilhouette(shader);
 
@@ -2051,6 +2472,8 @@ int main()
                 renderMainMenu();
             else if (pauseMenuActive)
                 renderPauseMenu();
+            else if (inventoryOpen)
+                renderInventory();
             else
                 renderPlayerHud();
 
