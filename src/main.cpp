@@ -99,6 +99,19 @@ bool interactKeyWasPressed = false;
 bool medkitKeyWasPressed = false;
 bool batteryKeyWasPressed = false;
 
+// ============================================================
+// STAGE 7 - KEYCARD AND ESCAPE OBJECTIVES
+// ============================================================
+
+glm::vec3 keycardPosition(0.0f);
+glm::vec3 exitPosition(0.0f);
+
+bool keycardCollected = false;
+bool victory = false;
+
+const float KEYCARD_INTERACTION_DISTANCE = 2.4f;
+const float EXIT_INTERACTION_DISTANCE = 2.8f;
+
 // Main menu and pause menu states.
 bool mainMenuActive = true;
 bool pauseMenuActive = false;
@@ -779,6 +792,155 @@ void spawnSurvivalPickups()
               << medkitAmount << " medkits and "
               << batteryAmount << " batteries.\\n";
 }
+// ============================================================
+// STAGE 7 - SPAWN KEYCARD AND EXIT
+// ============================================================
+
+void spawnEscapeObjectives()
+{
+    keycardCollected = false;
+    victory = false;
+
+    std::vector<std::pair<int, int>> candidates;
+
+    for (int row = 0; row < maze.getHeight(); ++row)
+    {
+        for (int col = 0; col < maze.getWidth(); ++col)
+        {
+            if (!maze.isWalkable(row, col))
+                continue;
+
+            // Keep objectives away from the starting cell.
+            if (row == 1 && col == 1)
+                continue;
+
+            const auto world = maze.cellToWorld(row, col);
+
+            // Avoid placing objectives directly on survival supplies.
+            bool overlapsPickup = false;
+
+            for (const SurvivalPickup &pickup : survivalPickups)
+            {
+                const float dx = world.first - pickup.position.x;
+                const float dz = world.second - pickup.position.z;
+
+                if ((dx * dx + dz * dz) < 4.0f * 4.0f)
+                {
+                    overlapsPickup = true;
+                    break;
+                }
+            }
+
+            if (!overlapsPickup)
+                candidates.emplace_back(row, col);
+        }
+    }
+
+    if (candidates.size() < 2)
+    {
+        std::cout << "[OBJECTIVE WARNING] Not enough free maze cells.\n";
+        return;
+    }
+
+    std::shuffle(
+        candidates.begin(),
+        candidates.end(),
+        horrorRandomGenerator);
+
+    int keycardIndex = -1;
+
+    // Find a keycard location away from the entrance.
+    for (int i = 0; i < static_cast<int>(candidates.size()); ++i)
+    {
+        const auto &cell = candidates[i];
+
+        const int distanceFromStart =
+            std::abs(cell.first - 1) +
+            std::abs(cell.second - 1);
+
+        if (distanceFromStart >= 6)
+        {
+            keycardIndex = i;
+            break;
+        }
+    }
+
+    if (keycardIndex < 0)
+        keycardIndex = 0;
+
+    const auto keycardCell = candidates[keycardIndex];
+    const auto keycardWorld =
+        maze.cellToWorld(keycardCell.first, keycardCell.second);
+
+    keycardPosition = glm::vec3(
+        keycardWorld.first,
+        0.42f,
+        keycardWorld.second);
+
+    int exitIndex = -1;
+
+    // Place the exit far from both the entrance and keycard.
+    for (int i = 0; i < static_cast<int>(candidates.size()); ++i)
+    {
+        if (i == keycardIndex)
+            continue;
+
+        const auto &cell = candidates[i];
+
+        const int distanceFromStart =
+            std::abs(cell.first - 1) +
+            std::abs(cell.second - 1);
+
+        const int distanceFromKeycard =
+            std::abs(cell.first - keycardCell.first) +
+            std::abs(cell.second - keycardCell.second);
+
+        if (distanceFromStart >= 12 &&
+            distanceFromKeycard >= 8)
+        {
+            exitIndex = i;
+            break;
+        }
+    }
+
+    // Fallback in case the generated maze has unusual dimensions.
+    if (exitIndex < 0)
+    {
+        float greatestDistance = -1.0f;
+
+        for (int i = 0; i < static_cast<int>(candidates.size()); ++i)
+        {
+            if (i == keycardIndex)
+                continue;
+
+            const auto world = maze.cellToWorld(
+                candidates[i].first,
+                candidates[i].second);
+
+            const float dx = world.first - keycardPosition.x;
+            const float dz = world.second - keycardPosition.z;
+            const float distance = dx * dx + dz * dz;
+
+            if (distance > greatestDistance)
+            {
+                greatestDistance = distance;
+                exitIndex = i;
+            }
+        }
+    }
+
+    const auto exitCell = candidates[exitIndex];
+    const auto exitWorld =
+        maze.cellToWorld(exitCell.first, exitCell.second);
+
+    exitPosition = glm::vec3(
+        exitWorld.first,
+        0.0f,
+        exitWorld.second);
+
+    std::cout << "[OBJECTIVE] Find the missing keycard.\n";
+    std::cout << "[OBJECTIVE] Locate the locked emergency exit.\n";
+}
 
 int findNearbyPickup()
 {
@@ -832,7 +994,59 @@ void collectNearbyPickup()
                   << batteryCount << "\\n";
     }
 }
+// ============================================================
+// STAGE 7 - HANDLE KEYCARD AND EXIT INTERACTIONS
+// ============================================================
 
+void handleNearbyInteraction()
+{
+    const float keycardDx = keycardPosition.x - cameraPosition.x;
+    const float keycardDz = keycardPosition.z - cameraPosition.z;
+
+    const float keycardDistanceSquared =
+        keycardDx * keycardDx + keycardDz * keycardDz;
+
+    const float exitDx = exitPosition.x - cameraPosition.x;
+    const float exitDz = exitPosition.z - cameraPosition.z;
+
+    const float exitDistanceSquared =
+        exitDx * exitDx + exitDz * exitDz;
+
+    // Collect the keycard first when the player is close enough.
+    if (!keycardCollected &&
+        keycardDistanceSquared <=
+            KEYCARD_INTERACTION_DISTANCE * KEYCARD_INTERACTION_DISTANCE)
+    {
+        keycardCollected = true;
+
+        std::cout << "\n[OBJECTIVE COMPLETE] Keycard acquired!\n";
+        std::cout << "[OBJECTIVE] Find the emergency exit.\n";
+        return;
+    }
+
+    // Interact with the emergency exit.
+    if (exitDistanceSquared <=
+        EXIT_INTERACTION_DISTANCE * EXIT_INTERACTION_DISTANCE)
+    {
+        if (!keycardCollected)
+        {
+            std::cout << "[EXIT] LOCKED. You need the keycard.\n";
+            return;
+        }
+
+        victory = true;
+        playerIsSprinting = false;
+
+        std::cout << "\n====================================\n";
+        std::cout << "       YOU ESCAPED THE BACKROOMS\n";
+        std::cout << "====================================\n";
+
+        return;
+    }
+
+    // If neither objective is nearby, preserve Stage 6 pickup behavior.
+    collectNearbyPickup();
+}
 void useMedkit()
 {
     if (medkitCount <= 0)
@@ -957,7 +1171,80 @@ void renderSurvivalPickups(unsigned int shader)
         }
     }
 }
+// ============================================================
+// STAGE 7 - RENDER KEYCARD AND EXIT
+// ============================================================
 
+void renderEscapeObjectives(unsigned int shader)
+{
+    // Render the keycard until the player collects it.
+    if (!keycardCollected)
+    {
+        // Glowing green keycard.
+        drawCube(
+            shader,
+            keycardPosition,
+            {0.52f, 0.09f, 0.34f},
+            {0.05f, 0.95f, 0.30f},
+            lightTexture,
+            {1.0f, 1.0f},
+            true);
+
+        // Small golden identification stripe.
+        drawCube(
+            shader,
+            keycardPosition + glm::vec3(0.0f, 0.055f, 0.0f),
+            {0.20f, 0.025f, 0.24f},
+            {1.0f, 0.78f, 0.20f},
+            lightTexture,
+            {1.0f, 1.0f},
+            true);
+    }
+
+    // Emergency exit remains visible throughout the run.
+    const glm::vec3 doorColor = keycardCollected
+                                    ? glm::vec3(0.04f, 0.75f, 0.20f)
+                                    : glm::vec3(0.75f, 0.035f, 0.025f);
+
+    // Main door panel.
+    drawCube(
+        shader,
+        exitPosition + glm::vec3(0.0f, 1.25f, 0.0f),
+        {1.25f, 2.5f, 0.18f},
+        doorColor,
+        lightTexture,
+        {1.0f, 1.0f},
+        true);
+
+    // Door frame.
+    drawCube(
+        shader,
+        exitPosition + glm::vec3(-0.72f, 1.30f, 0.0f),
+        {0.14f, 2.65f, 0.28f},
+        {0.35f, 0.32f, 0.25f},
+        lightTexture,
+        {1.0f, 1.0f},
+        true);
+
+    drawCube(
+        shader,
+        exitPosition + glm::vec3(0.72f, 1.30f, 0.0f),
+        {0.14f, 2.65f, 0.28f},
+        {0.35f, 0.32f, 0.25f},
+        lightTexture,
+        {1.0f, 1.0f},
+        true);
+
+    // Small status light above the door.
+    drawCube(
+        shader,
+        exitPosition + glm::vec3(0.0f, 2.85f, 0.0f),
+        {0.30f, 0.13f, 0.22f},
+        doorColor,
+        lightTexture,
+        {1.0f, 1.0f},
+        true);
+}
 // ============================================================
 // BACKROOMS ENVIRONMENT
 // ============================================================
@@ -1214,6 +1501,10 @@ void restartGame()
     flashlightEnabled = true;
     inventoryOpen = false;
     spawnSurvivalPickups();
+    spawnEscapeObjectives();
+
+    keycardCollected = false;
+    victory = false;
 
     // Clear temporary horror effects when a new run begins.
     horrorEventTimer = 0.0f;
@@ -1264,6 +1555,26 @@ void processInput(float deltaTime)
             restartGame();
         else if (escapePressed)
             glfwSetWindowShouldClose(window, true);
+        return;
+    }
+
+    // Victory screen: restart or return to the main menu.
+    if (victory)
+    {
+        playerIsSprinting = false;
+
+        if (restartPressed)
+        {
+            restartGame();
+        }
+        else if (escapePressed)
+        {
+            victory = false;
+            mainMenuActive = true;
+            mainMenuSelection = 0;
+            setMenuCursor(true);
+        }
+
         return;
     }
 
@@ -1400,9 +1711,9 @@ void processInput(float deltaTime)
         return;
     }
 
-    // Collect the nearest item with E when close enough.
+    // Stage 7: interact with the keycard, exit, or survival supplies.
     if (interactPressed)
-        collectNearbyPickup();
+        handleNearbyInteraction();
 
     // Flashlight toggle with F. A depleted flashlight cannot be switched on.
     if (glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS)
@@ -1885,6 +2196,49 @@ void renderGameOverScreen()
     glEnable(GL_DEPTH_TEST);
 }
 
+void beginMenuOverlay();
+void endMenuOverlay();
+// ============================================================
+// STAGE 7 - VICTORY SCREEN
+// ============================================================
+
+void renderVictoryScreen()
+{
+    beginMenuOverlay();
+
+    drawHudTextCentered(
+        "YOU ESCAPED",
+        0.22f,
+        0.026f,
+        glm::vec4(0.20f, 1.0f, 0.42f, 1.0f));
+
+    drawHudTextCentered(
+        "YOU FOUND THE EXIT",
+        -0.02f,
+        0.011f,
+        glm::vec4(0.94f, 0.91f, 0.86f, 1.0f));
+
+    drawHudTextCentered(
+        "YOU SURVIVED LEVEL 0",
+        -0.18f,
+        0.010f,
+        glm::vec4(0.75f, 0.88f, 0.78f, 1.0f));
+
+    drawHudTextCentered(
+        "PRESS R TO PLAY AGAIN",
+        -0.43f,
+        0.0105f,
+        glm::vec4(0.94f, 0.91f, 0.86f, 1.0f));
+
+    drawHudTextCentered(
+        "PRESS ESC FOR MAIN MENU",
+        -0.61f,
+        0.0095f,
+        glm::vec4(0.72f, 0.72f, 0.68f, 1.0f));
+
+    endMenuOverlay();
+}
+
 void beginMenuOverlay()
 {
     glDisable(GL_DEPTH_TEST);
@@ -2131,17 +2485,68 @@ void renderPlayerHud()
         0.735f + barHeight,
         glm::vec4(0.12f, 0.78f, 0.90f, 1.0f));
 
-    const int nearbyPickup = findNearbyPickup();
-    if (nearbyPickup >= 0)
-    {
-        const std::string prompt =
-            survivalPickups[nearbyPickup].type == PickupType::Medkit
-                ? "PRESS E TO COLLECT MEDKIT"
-                : "PRESS E TO COLLECT BATTERY";
+    // Current escape objective.
+    const std::string objectiveText = keycardCollected
+                                          ? "ESCAPE THE BACKROOMS"
+                                          : "FIND THE KEYCARD";
 
+    drawHudTextCentered(
+        objectiveText,
+        0.88f,
+        0.0090f,
+        glm::vec4(0.95f, 0.85f, 0.48f, 1.0f));
+
+    // Interaction prompts.
+    const float keycardDx = keycardPosition.x - cameraPosition.x;
+    const float keycardDz = keycardPosition.z - cameraPosition.z;
+
+    const float keycardDistanceSquared =
+        keycardDx * keycardDx + keycardDz * keycardDz;
+
+    const float exitDx = exitPosition.x - cameraPosition.x;
+    const float exitDz = exitPosition.z - cameraPosition.z;
+
+    const float exitDistanceSquared =
+        exitDx * exitDx + exitDz * exitDz;
+
+    if (!keycardCollected &&
+        keycardDistanceSquared <=
+            KEYCARD_INTERACTION_DISTANCE * KEYCARD_INTERACTION_DISTANCE)
+    {
         drawHudTextCentered(
-            prompt, -0.82f, 0.0085f,
-            glm::vec4(1.0f, 0.91f, 0.63f, 1.0f));
+            "PRESS E TO COLLECT KEYCARD",
+            -0.82f,
+            0.0085f,
+            glm::vec4(0.35f, 1.0f, 0.48f, 1.0f));
+    }
+    else if (exitDistanceSquared <=
+             EXIT_INTERACTION_DISTANCE * EXIT_INTERACTION_DISTANCE)
+    {
+        drawHudTextCentered(
+            keycardCollected
+                ? "PRESS E TO ESCAPE"
+                : "EXIT LOCKED NEED KEYCARD",
+            -0.82f,
+            0.0085f,
+            glm::vec4(1.0f, 0.75f, 0.35f, 1.0f));
+    }
+    else
+    {
+        const int nearbyPickup = findNearbyPickup();
+
+        if (nearbyPickup >= 0)
+        {
+            const std::string prompt =
+                survivalPickups[nearbyPickup].type == PickupType::Medkit
+                    ? "PRESS E TO COLLECT MEDKIT"
+                    : "PRESS E TO COLLECT BATTERY";
+
+            drawHudTextCentered(
+                prompt,
+                -0.82f,
+                0.0085f,
+                glm::vec4(1.0f, 0.91f, 0.63f, 1.0f));
+        }
     }
 
     glBindVertexArray(0);
@@ -2273,6 +2678,9 @@ int main()
         // Place the collectible survival supplies throughout the maze.
         spawnSurvivalPickups();
 
+        // Place the keycard and emergency exit.
+        spawnEscapeObjectives();
+
         // Initialize local fluorescent light sources.
         setupCeilingLights(shader);
 
@@ -2341,7 +2749,7 @@ int main()
             processInput(deltaTime);
 
             const bool gameplayActive =
-                !gameOver && !mainMenuActive &&
+                !gameOver && !victory && !mainMenuActive &&
                 !pauseMenuActive && !controlsMenuActive && !inventoryOpen;
 
             if (gameplayActive)
@@ -2461,11 +2869,14 @@ int main()
 
             renderRoom(shader);
             renderSurvivalPickups(shader);
+            renderEscapeObjectives(shader);
             renderBackroomsEntity(shader);
             renderHorrorSilhouette(shader);
 
             if (gameOver)
                 renderGameOverScreen();
+            else if (victory)
+                renderVictoryScreen();
             else if (controlsMenuActive)
                 renderControlsMenu();
             else if (mainMenuActive)
