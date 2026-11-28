@@ -63,6 +63,10 @@ const float STAMINA_REGEN_RATE = 22.0f;
 const float MIN_STAMINA_TO_SPRINT = 1.0f;
 bool playerIsSprinting = false;
 
+// Damage feedback timers.
+float damageFlashTimer = 0.0f;
+constexpr float DAMAGE_FLASH_DURATION = 0.38f;
+
 unsigned int hudVAO = 0;
 unsigned int hudVBO = 0;
 unsigned int hudShader = 0;
@@ -891,8 +895,8 @@ unsigned int createHudShader()
     const std::string vertexSource = R"(
         #version 330 core
         layout (location = 0) in vec2 aPosition;
-        layout (location = 1) in vec3 aColor;
-        out vec3 vertexColor;
+        layout (location = 1) in vec4 aColor;
+        out vec4 vertexColor;
         void main()
         {
             vertexColor = aColor;
@@ -902,11 +906,41 @@ unsigned int createHudShader()
 
     const std::string fragmentSource = R"(
         #version 330 core
-        in vec3 vertexColor;
+        in vec4 vertexColor;
         out vec4 FragColor;
+
+        uniform int screenEffectEnabled;
+        uniform vec2 screenSize;
+        uniform float damageFlash;
+        uniform float lowHealthStrength;
+        uniform float effectTime;
+
         void main()
         {
-            FragColor = vec4(vertexColor, 1.0);
+            if (screenEffectEnabled == 0)
+            {
+                FragColor = vertexColor;
+                return;
+            }
+
+            vec2 uv = gl_FragCoord.xy / max(screenSize, vec2(1.0));
+            float aspect = screenSize.x / max(screenSize.y, 1.0);
+            vec2 centered = (uv - vec2(0.5)) * vec2(aspect, 1.0);
+            float edgeDistance = length(centered);
+
+            // Red vignette grows stronger as health becomes critical.
+            float vignette = smoothstep(0.22, 0.78, edgeDistance);
+
+            // A subtle pulse gives the low-health state a heartbeat-like rhythm.
+            float pulse = 0.5 + 0.5 * sin(effectTime * 7.5);
+            float criticalAlpha =
+                lowHealthStrength * vignette * (0.20 + pulse * 0.20);
+
+            // A brief, stronger flash appears immediately after an attack.
+            float hitAlpha = damageFlash * 0.48;
+            float finalAlpha = clamp(max(hitAlpha, criticalAlpha), 0.0, 0.62);
+
+            FragColor = vec4(0.72, 0.015, 0.02, finalAlpha);
         }
     )";
 
@@ -947,18 +981,18 @@ void setupHudGeometry()
     glBindBuffer(GL_ARRAY_BUFFER, hudVBO);
     glBufferData(
         GL_ARRAY_BUFFER,
-        6 * 5 * sizeof(float),
+        6 * 6 * sizeof(float),
         nullptr,
         GL_DYNAMIC_DRAW);
 
     glVertexAttribPointer(
         0, 2, GL_FLOAT, GL_FALSE,
-        5 * sizeof(float), (void *)0);
+        6 * sizeof(float), (void *)0);
     glEnableVertexAttribArray(0);
 
     glVertexAttribPointer(
-        1, 3, GL_FLOAT, GL_FALSE,
-        5 * sizeof(float), (void *)(2 * sizeof(float)));
+        1, 4, GL_FLOAT, GL_FALSE,
+        6 * sizeof(float), (void *)(2 * sizeof(float)));
     glEnableVertexAttribArray(1);
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -967,16 +1001,16 @@ void setupHudGeometry()
 
 void drawHudRectangle(
     float left, float bottom, float right, float top,
-    const glm::vec3 &color)
+    const glm::vec4 &color)
 {
     const float vertices[] =
         {
-            left, bottom, color.r, color.g, color.b,
-            right, bottom, color.r, color.g, color.b,
-            right, top, color.r, color.g, color.b,
-            left, bottom, color.r, color.g, color.b,
-            right, top, color.r, color.g, color.b,
-            left, top, color.r, color.g, color.b};
+            left, bottom, color.r, color.g, color.b, color.a,
+            right, bottom, color.r, color.g, color.b, color.a,
+            right, top, color.r, color.g, color.b, color.a,
+            left, bottom, color.r, color.g, color.b, color.a,
+            right, top, color.r, color.g, color.b, color.a,
+            left, top, color.r, color.g, color.b, color.a};
 
     glBindBuffer(GL_ARRAY_BUFFER, hudVBO);
     glBufferSubData(
@@ -989,6 +1023,50 @@ void renderPlayerHud()
 {
     glDisable(GL_DEPTH_TEST);
     glUseProgram(hudShader);
+
+    // Draw screen effects first so the health and stamina bars remain crisp.
+    int framebufferWidth = WIDTH;
+    int framebufferHeight = HEIGHT;
+    glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
+
+    const float damageFlash =
+        glm::clamp(damageFlashTimer / DAMAGE_FLASH_DURATION, 0.0f, 1.0f);
+
+    float lowHealthStrength = 0.0f;
+    if (playerHealth <= 30.0f)
+    {
+        lowHealthStrength =
+            1.0f - glm::clamp(playerHealth / 30.0f, 0.0f, 1.0f);
+    }
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    glUniform1i(
+        glGetUniformLocation(hudShader, "screenEffectEnabled"),
+        1);
+    glUniform2f(
+        glGetUniformLocation(hudShader, "screenSize"),
+        static_cast<float>(framebufferWidth),
+        static_cast<float>(framebufferHeight));
+    glUniform1f(
+        glGetUniformLocation(hudShader, "damageFlash"),
+        damageFlash);
+    glUniform1f(
+        glGetUniformLocation(hudShader, "lowHealthStrength"),
+        lowHealthStrength);
+    glUniform1f(
+        glGetUniformLocation(hudShader, "effectTime"),
+        static_cast<float>(glfwGetTime()));
+
+    drawHudRectangle(
+        -1.0f, -1.0f, 1.0f, 1.0f,
+        glm::vec4(1.0f, 1.0f, 1.0f, 0.0f));
+
+    glDisable(GL_BLEND);
+    glUniform1i(
+        glGetUniformLocation(hudShader, "screenEffectEnabled"),
+        0);
 
     const float barLeft = -0.95f;
     const float barRight = -0.57f;
@@ -1006,12 +1084,12 @@ void renderPlayerHud()
 
     drawHudRectangle(
         barLeft, 0.875f, barRight, 0.875f + barHeight,
-        glm::vec3(0.055f, 0.055f, 0.055f));
+        glm::vec4(0.055f, 0.055f, 0.055f, 1.0f));
     drawHudRectangle(
         barLeft, 0.875f,
         barLeft + (barRight - barLeft) * healthRatio,
         0.875f + barHeight,
-        healthColor);
+        glm::vec4(healthColor, 1.0f));
 
     // Stamina bar.
     const float staminaRatio = glm::clamp(
@@ -1019,12 +1097,12 @@ void renderPlayerHud()
 
     drawHudRectangle(
         barLeft, 0.805f, barRight, 0.805f + barHeight,
-        glm::vec3(0.055f, 0.055f, 0.055f));
+        glm::vec4(0.055f, 0.055f, 0.055f, 1.0f));
     drawHudRectangle(
         barLeft, 0.805f,
         barLeft + (barRight - barLeft) * staminaRatio,
         0.805f + barHeight,
-        glm::vec3(0.12f, 0.62f, 0.95f));
+        glm::vec4(0.12f, 0.62f, 0.95f, 1.0f));
 
     glBindVertexArray(0);
     glEnable(GL_DEPTH_TEST);
@@ -1034,19 +1112,25 @@ void updatePlayerWindowTitle()
 {
     static int previousHealth = -1;
     static int previousStamina = -1;
+    static bool previousCriticalState = false;
 
     const int healthValue = static_cast<int>(std::ceil(playerHealth));
     const int staminaValue = static_cast<int>(std::ceil(playerStamina));
+    const bool criticalState = playerHealth <= 30.0f;
 
-    if (healthValue == previousHealth && staminaValue == previousStamina)
+    if (healthValue == previousHealth &&
+        staminaValue == previousStamina &&
+        criticalState == previousCriticalState)
         return;
 
     previousHealth = healthValue;
     previousStamina = staminaValue;
+    previousCriticalState = criticalState;
 
     const std::string title =
         "BACKROOMS - Level 0 | HP: " +
         std::to_string(healthValue) +
+        (criticalState ? " | LOW HEALTH!" : "") +
         " | Stamina: " + std::to_string(staminaValue);
 
     glfwSetWindowTitle(window, title.c_str());
@@ -1198,9 +1282,13 @@ int main()
             processInput(deltaTime);
             audio.update(deltaTime);
 
+            damageFlashTimer = std::max(
+                0.0f, damageFlashTimer - deltaTime);
+
             if (backroomsEntity.update(maze, cameraPosition, deltaTime))
             {
                 playerHealth = std::max(0.0f, playerHealth - 20.0f);
+                damageFlashTimer = DAMAGE_FLASH_DURATION;
 
                 std::cout << "[ENTITY] You were attacked! Health: "
                           << playerHealth << "/100\n";
@@ -1317,9 +1405,9 @@ int main()
         glDeleteVertexArrays(1, &hudVAO);
         glDeleteBuffers(1, &hudVBO);
 
+        audio.shutdown();
         glfwDestroyWindow(window);
         glfwTerminate();
-        audio.shutdown();
 
         return 0;
     }
