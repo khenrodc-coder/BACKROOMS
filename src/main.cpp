@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <cmath>
 #include <cstdint>
+#include <random>
 
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
@@ -97,6 +98,146 @@ unsigned int lightTexture = 0;
 std::vector<glm::vec3> ceilingLightPositions;
 
 const int MAX_CEILING_LIGHTS = 32;
+
+// ============================================================
+// STAGE 5 - RANDOM HORROR EVENTS
+// ============================================================
+
+std::mt19937 horrorRandomGenerator{std::random_device{}()};
+
+float horrorEventTimer = 0.0f;
+float nextHorrorEventTime = 25.0f;
+
+float lightFlickerTimer = 0.0f;
+float blackoutTimer = 0.0f;
+float silhouetteTimer = 0.0f;
+
+glm::vec3 horrorSilhouettePosition(0.0f);
+bool horrorSilhouetteActive = false;
+
+float randomHorrorFloat(float minimum, float maximum)
+{
+    std::uniform_real_distribution<float> distribution(minimum, maximum);
+    return distribution(horrorRandomGenerator);
+}
+
+int randomHorrorInt(int minimum, int maximum)
+{
+    std::uniform_int_distribution<int> distribution(minimum, maximum);
+    return distribution(horrorRandomGenerator);
+}
+
+bool placeDistantSilhouette()
+{
+    std::vector<glm::vec3> candidates;
+
+    const glm::vec3 flatForward = glm::normalize(
+        glm::vec3(cameraFront.x, 0.0f, cameraFront.z));
+
+    for (int row = 0; row < maze.getHeight(); ++row)
+    {
+        for (int col = 0; col < maze.getWidth(); ++col)
+        {
+            if (!maze.isWalkable(row, col))
+                continue;
+
+            const auto cell = maze.cellToWorld(row, col);
+            const glm::vec3 candidate(cell.first, 0.0f, cell.second);
+            const glm::vec3 offset = candidate - cameraPosition;
+            const float distance = glm::length(offset);
+
+            if (distance < 8.0f || distance > 17.0f)
+                continue;
+
+            const glm::vec3 direction = glm::normalize(offset);
+            if (glm::dot(flatForward, direction) < 0.35f)
+                continue;
+
+            candidates.push_back(candidate);
+        }
+    }
+
+    if (candidates.empty())
+        return false;
+
+    const int index = randomHorrorInt(
+        0, static_cast<int>(candidates.size()) - 1);
+
+    horrorSilhouettePosition = candidates[index];
+    horrorSilhouetteActive = true;
+    silhouetteTimer = randomHorrorFloat(2.0f, 3.8f);
+    return true;
+}
+
+void triggerRandomHorrorEvent()
+{
+    // 0 = electrical flicker, 1 = sudden blackout, 2 = distant silhouette.
+    const int eventType = randomHorrorInt(0, 2);
+
+    if (eventType == 0)
+    {
+        lightFlickerTimer = randomHorrorFloat(1.0f, 1.8f);
+        std::cout << "[HORROR EVENT] The fluorescent lights are malfunctioning.\n";
+    }
+    else if (eventType == 1)
+    {
+        blackoutTimer = randomHorrorFloat(1.5f, 2.7f);
+        std::cout << "[HORROR EVENT] The lights suddenly went out.\n";
+    }
+    else
+    {
+        if (placeDistantSilhouette())
+        {
+            std::cout << "[HORROR EVENT] Something moved in the distance...\n";
+        }
+        else
+        {
+            // If no suitable cell is in front of the player, use a brief flicker.
+            lightFlickerTimer = 1.2f;
+            std::cout << "[HORROR EVENT] A distant presence was felt.\n";
+        }
+    }
+
+    horrorEventTimer = 0.0f;
+    nextHorrorEventTime = randomHorrorFloat(22.0f, 40.0f);
+}
+
+void updateHorrorEvents(float deltaTime)
+{
+    horrorEventTimer += deltaTime;
+
+    lightFlickerTimer = std::max(0.0f, lightFlickerTimer - deltaTime);
+    blackoutTimer = std::max(0.0f, blackoutTimer - deltaTime);
+
+    if (silhouetteTimer > 0.0f)
+    {
+        silhouetteTimer = std::max(0.0f, silhouetteTimer - deltaTime);
+        if (silhouetteTimer <= 0.0f)
+            horrorSilhouetteActive = false;
+    }
+
+    if (horrorEventTimer >= nextHorrorEventTime)
+        triggerRandomHorrorEvent();
+}
+
+float getHorrorLightingMultiplier(float time)
+{
+    if (blackoutTimer > 0.0f)
+        return 0.035f;
+
+    if (lightFlickerTimer > 0.0f)
+    {
+        const float pulse = std::sin(time * 48.0f);
+        const float stutter = std::sin(time * 91.0f);
+
+        if (pulse > 0.55f || stutter < -0.82f)
+            return 0.12f;
+
+        return 0.48f;
+    }
+
+    return 1.0f;
+}
 // ============================================================
 // FLUORESCENT LIGHT SETTINGS
 // ============================================================
@@ -792,6 +933,14 @@ void restartGame()
     playerIsSprinting = false;
     damageFlashTimer = 0.0f;
 
+    // Clear temporary horror effects when a new run begins.
+    horrorEventTimer = 0.0f;
+    nextHorrorEventTime = randomHorrorFloat(22.0f, 35.0f);
+    lightFlickerTimer = 0.0f;
+    blackoutTimer = 0.0f;
+    silhouetteTimer = 0.0f;
+    horrorSilhouetteActive = false;
+
     // Reinitialize the existing entity object. Its initialize() method
     // clears its old path, attack cooldown, and chase state before spawning it.
     if (!backroomsEntity.initialize(maze, cameraPosition))
@@ -1076,6 +1225,41 @@ void renderBackroomsEntity(unsigned int shader)
     drawCube(shader, eyeCenter + right * 0.105f,
              {0.075f, 0.065f, 0.045f}, eyeColor,
              lightTexture, uv, true);
+}
+
+void renderHorrorSilhouette(unsigned int shader)
+{
+    if (!horrorSilhouetteActive || silhouetteTimer <= 0.0f)
+        return;
+
+    const glm::vec3 p = horrorSilhouettePosition;
+    const glm::vec3 shadowColor(0.006f, 0.004f, 0.006f);
+    const glm::vec2 uv(1.0f, 1.0f);
+
+    // A featureless figure that appears briefly at a distance.
+    drawCube(shader, p + glm::vec3(0.0f, 1.25f, 0.0f),
+             {0.58f, 1.25f, 0.34f}, shadowColor,
+             wallpaperTexture, uv);
+
+    drawCube(shader, p + glm::vec3(0.0f, 2.08f, 0.0f),
+             {0.40f, 0.48f, 0.38f}, shadowColor,
+             wallpaperTexture, uv);
+
+    drawCube(shader, p + glm::vec3(-0.40f, 1.30f, 0.0f),
+             {0.18f, 0.98f, 0.20f}, shadowColor,
+             wallpaperTexture, uv);
+
+    drawCube(shader, p + glm::vec3(0.40f, 1.30f, 0.0f),
+             {0.18f, 0.98f, 0.20f}, shadowColor,
+             wallpaperTexture, uv);
+
+    drawCube(shader, p + glm::vec3(-0.16f, 0.45f, 0.0f),
+             {0.21f, 0.88f, 0.23f}, shadowColor,
+             wallpaperTexture, uv);
+
+    drawCube(shader, p + glm::vec3(0.16f, 0.45f, 0.0f),
+             {0.21f, 0.88f, 0.23f}, shadowColor,
+             wallpaperTexture, uv);
 }
 
 // ============================================================
@@ -1736,7 +1920,6 @@ int main()
                 0.05f);
 
             processInput(deltaTime);
-            audio.update(deltaTime);
 
             const bool gameplayActive =
                 !gameOver && !mainMenuActive &&
@@ -1744,6 +1927,10 @@ int main()
 
             if (gameplayActive)
             {
+                // Random audio and visual horror events only advance during play.
+                audio.update(deltaTime);
+                updateHorrorEvents(deltaTime);
+
                 damageFlashTimer = std::max(
                     0.0f, damageFlashTimer - deltaTime);
 
@@ -1789,6 +1976,10 @@ int main()
             // Update fluorescent flickering.
             float fluorescentIntensity =
                 calculateFluorescentIntensity(currentFrame);
+
+            // Horror events can briefly disrupt the room's fluorescent lighting.
+            fluorescentIntensity *=
+                getHorrorLightingMultiplier(currentFrame);
 
             glUniform1f(
                 glGetUniformLocation(
@@ -1850,6 +2041,7 @@ int main()
 
             renderRoom(shader);
             renderBackroomsEntity(shader);
+            renderHorrorSilhouette(shader);
 
             if (gameOver)
                 renderGameOverScreen();
