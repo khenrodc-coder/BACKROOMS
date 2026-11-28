@@ -1,4 +1,3 @@
-
 #version 330 core
 
 out vec4 FragColor;
@@ -19,12 +18,18 @@ uniform sampler2D environmentTexture;
 uniform float roomLightIntensity;
 uniform int isEmissive;
 
+// Local fluorescent light sources.
+#define MAX_CEILING_LIGHTS 32
+
+uniform int ceilingLightCount;
+uniform vec3 ceilingLightPositions[MAX_CEILING_LIGHTS];
+
 void main()
 {
     vec3 texel = texture(environmentTexture, TexCoord).rgb;
     vec3 surfaceColor = texel * objectColor;
 
-    // Fluorescent ceiling panels emit light.
+    // Fluorescent ceiling panels are emissive.
     if (isEmissive == 1)
     {
         vec3 glowColor = vec3(1.0, 0.96, 0.82);
@@ -40,7 +45,7 @@ void main()
 
     vec3 normal = normalize(Normal);
 
-    // Room lighting.
+    // Existing general room illumination.
     vec3 roomLightDirection =
         normalize(lightPos - FragPos);
 
@@ -54,7 +59,57 @@ void main()
         (0.48 + roomDiffuse * 0.22) *
         roomLightIntensity;
 
-    // Player flashlight.
+    // ========================================================
+    // LOCAL FLUORESCENT LIGHT SPILL
+    // ========================================================
+
+    vec3 fluorescentColor = vec3(1.0, 0.91, 0.70);
+
+    for (int i = 0; i < ceilingLightCount; i++)
+    {
+        vec3 toLight =
+            ceilingLightPositions[i] - FragPos;
+
+        float distanceToLight = length(toLight);
+
+        vec3 lightDirection = normalize(toLight);
+
+        float diffuse = max(
+            dot(normal, lightDirection),
+            0.0
+        );
+
+        // Light gradually loses strength with distance.
+        float attenuation = 1.0 / (
+            1.0 +
+            0.12 * distanceToLight +
+            0.055 * distanceToLight * distanceToLight
+        );
+
+        // Fade the light out smoothly beyond its range.
+        float rangeFade = 1.0 - smoothstep(
+            5.0,
+            11.0,
+            distanceToLight
+        );
+
+        float localIntensity =
+            diffuse *
+            attenuation *
+            rangeFade *
+            roomLightIntensity *
+            3.0;
+
+        lighting +=
+            surfaceColor *
+            fluorescentColor *
+            localIntensity;
+    }
+
+    // ========================================================
+    // PLAYER FLASHLIGHT
+    // ========================================================
+
     if (flashlightEnabled == 1)
     {
         vec3 lightDirection =
@@ -86,7 +141,7 @@ void main()
         float distanceToFragment =
             length(viewPos - FragPos);
 
-        float attenuation = 1.0 / (
+        float flashlightAttenuation = 1.0 / (
             1.0 +
             0.075 * distanceToFragment +
             0.018 * distanceToFragment *
@@ -101,7 +156,7 @@ void main()
             flashlightColor *
             diffuse *
             intensity *
-            attenuation *
+            flashlightAttenuation *
             3.2;
     }
 

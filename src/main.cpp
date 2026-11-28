@@ -15,6 +15,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "Maze.h"
+#include "AudioManager.h"
 
 #ifndef BACKROOMS_ASSET_DIR
 #define BACKROOMS_ASSET_DIR "assets"
@@ -56,6 +57,10 @@ unsigned int carpetTexture = 0;
 unsigned int ceilingTexture = 0;
 unsigned int lightTexture = 0;
 
+// Positions of all fluorescent ceiling lights.
+std::vector<glm::vec3> ceilingLightPositions;
+
+const int MAX_CEILING_LIGHTS = 32;
 // ============================================================
 // FLUORESCENT LIGHT SETTINGS
 // ============================================================
@@ -573,7 +578,57 @@ void renderRoom(unsigned int shader)
         }
     }
 }
+void setupCeilingLights(unsigned int shader)
+{
+    ceilingLightPositions.clear();
 
+    for (int row = 0; row < maze.getHeight(); row++)
+    {
+        for (int col = 0; col < maze.getWidth(); col++)
+        {
+            if (!maze.isWalkable(row, col))
+                continue;
+
+            if (row % 6 == 1 && col % 6 == 1)
+            {
+                auto position = maze.cellToWorld(row, col);
+
+                ceilingLightPositions.push_back(
+                    glm::vec3(
+                        position.first,
+                        3.72f,
+                        position.second));
+            }
+        }
+    }
+
+    if (ceilingLightPositions.size() > MAX_CEILING_LIGHTS)
+    {
+        ceilingLightPositions.resize(MAX_CEILING_LIGHTS);
+    }
+
+    glUseProgram(shader);
+
+    glUniform1i(
+        glGetUniformLocation(shader, "ceilingLightCount"),
+        static_cast<int>(ceilingLightPositions.size()));
+
+    for (int i = 0; i < static_cast<int>(ceilingLightPositions.size()); i++)
+    {
+        std::string uniformName =
+            "ceilingLightPositions[" + std::to_string(i) + "]";
+
+        glUniform3fv(
+            glGetUniformLocation(shader, uniformName.c_str()),
+            1,
+            glm::value_ptr(ceilingLightPositions[i]));
+    }
+
+    std::cout
+        << "Fluorescent light sources initialized: "
+        << ceilingLightPositions.size()
+        << std::endl;
+}
 // ============================================================
 // CAMERA DIRECTION
 // ============================================================
@@ -799,6 +854,10 @@ int main()
         glDisable(GL_CULL_FACE);
 
         unsigned int shader = createShaderProgram();
+        AudioManager audio;
+
+        audio.initialize(
+            std::string(BACKROOMS_ASSET_DIR) + "/audio");
 
         setupGeometry();
 
@@ -807,6 +866,9 @@ int main()
 
         // Generate procedural maze.
         maze.generate();
+
+        // Initialize local fluorescent light sources.
+        setupCeilingLights(shader);
 
         auto spawn = maze.cellToWorld(1, 1);
 
@@ -854,6 +916,7 @@ int main()
                 0.05f);
 
             processInput(deltaTime);
+            audio.update(deltaTime);
 
             glClearColor(
                 0.12f,
@@ -955,6 +1018,7 @@ int main()
 
         glfwDestroyWindow(window);
         glfwTerminate();
+        audio.shutdown();
 
         return 0;
     }

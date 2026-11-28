@@ -46,6 +46,20 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(glm)
 
+# MINIAUDIO
+FetchContent_Declare(
+    miniaudio
+    GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+    GIT_TAG 0.11.22
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_GetProperties(miniaudio)
+
+if(NOT miniaudio_POPULATED)
+    FetchContent_Populate(miniaudio)
+endif()
+
 # OpenGL
 find_package(OpenGL REQUIRED)
 
@@ -53,6 +67,7 @@ find_package(OpenGL REQUIRED)
 add_executable(BACKROOMS
     src/main.cpp
     src/Maze.cpp
+    src/AudioManager.cpp
 )
 
 target_link_libraries(BACKROOMS
@@ -66,6 +81,7 @@ target_link_libraries(BACKROOMS
 target_include_directories(BACKROOMS
     PRIVATE
     include
+    ${miniaudio_SOURCE_DIR}
 )
 
 target_compile_definitions(BACKROOMS

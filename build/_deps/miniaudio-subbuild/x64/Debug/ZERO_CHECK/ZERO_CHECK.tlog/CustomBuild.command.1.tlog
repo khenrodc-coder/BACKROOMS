@@ -1,0 +1,10 @@
+^C:\USERS\KHEN\ONEDRIVE\DESKTOP\BACKROOMS\BUILD\_DEPS\MINIAUDIO-SUBBUILD\CMAKEFILES\C636A9FE45BAA0AB9453DB86AE15F9D4\GENERATE.STAMP.RULE
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SC:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/miniaudio-subbuild -BC:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/miniaudio-subbuild --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/miniaudio-subbuild/miniaudio-populate.slnx
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd
