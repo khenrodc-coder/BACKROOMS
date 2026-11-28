@@ -5,6 +5,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <array>
 #include <stdexcept>
 #include <cmath>
 #include <cstdint>
@@ -62,6 +63,7 @@ const float STAMINA_DRAIN_RATE = 32.0f;
 const float STAMINA_REGEN_RATE = 22.0f;
 const float MIN_STAMINA_TO_SPRINT = 1.0f;
 bool playerIsSprinting = false;
+bool gameOver = false;
 
 // Damage feedback timers.
 float damageFlashTimer = 0.0f;
@@ -679,6 +681,9 @@ void mouseCallback(
     double xpos,
     double ypos)
 {
+    if (gameOver)
+        return;
+
     if (firstMouse)
     {
         lastX = static_cast<float>(xpos);
@@ -722,12 +727,70 @@ void framebufferSizeCallback(
     glViewport(0, 0, width, height);
 }
 
+// Forward declaration: restartGame updates the window title.
+void updatePlayerWindowTitle();
+
+// ============================================================
+// RESTART GAME AFTER DEATH
+// ============================================================
+
+void restartGame()
+{
+    // Return the player to the original maze entrance.
+    const auto spawn = maze.cellToWorld(1, 1);
+    cameraPosition = glm::vec3(spawn.first, 1.6f, spawn.second);
+
+    // Restore the original camera direction and mouse state.
+    cameraYaw = -90.0f;
+    cameraPitch = 0.0f;
+    updateCameraDirection();
+    firstMouse = true;
+    lastX = WIDTH / 2.0f;
+    lastY = HEIGHT / 2.0f;
+    glfwSetCursorPos(window, lastX, lastY);
+
+    // Restore player status and remove any lingering damage effect.
+    playerHealth = MAX_PLAYER_HEALTH;
+    playerStamina = MAX_PLAYER_STAMINA;
+    playerIsSprinting = false;
+    damageFlashTimer = 0.0f;
+
+    // Reinitialize the existing entity object. Its initialize() method
+    // clears its old path, attack cooldown, and chase state before spawning it.
+    if (!backroomsEntity.initialize(maze, cameraPosition))
+    {
+        std::cout << "[ENTITY WARNING] Could not respawn the entity.\n";
+    }
+
+    gameOver = false;
+    updatePlayerWindowTitle();
+
+    std::cout << "[GAME] Level 0 restarted. Good luck.\n";
+}
+
 // ============================================================
 // PLAYER MOVEMENT
 // ============================================================
 
 void processInput(float deltaTime)
 {
+    // During the death screen, freeze gameplay and accept only restart/exit.
+    if (gameOver)
+    {
+        playerIsSprinting = false;
+
+        if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS)
+        {
+            restartGame();
+        }
+        else if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+        {
+            glfwSetWindowShouldClose(window, true);
+        }
+
+        return;
+    }
+
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
     {
         glfwSetWindowShouldClose(window, true);
@@ -1019,6 +1082,147 @@ void drawHudRectangle(
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
+// ============================================================
+// SIMPLE BUILT-IN 5x7 FONT FOR THE GAME OVER SCREEN
+// ============================================================
+
+std::array<std::string, 7> getBitmapGlyph(char character)
+{
+    switch (character)
+    {
+    case 'A':
+        return {"01110", "10001", "10001", "11111", "10001", "10001", "10001"};
+    case 'B':
+        return {"11110", "10001", "10001", "11110", "10001", "10001", "11110"};
+    case 'C':
+        return {"01111", "10000", "10000", "10000", "10000", "10000", "01111"};
+    case 'D':
+        return {"11110", "10001", "10001", "10001", "10001", "10001", "11110"};
+    case 'E':
+        return {"11111", "10000", "10000", "11110", "10000", "10000", "11111"};
+    case 'F':
+        return {"11111", "10000", "10000", "11110", "10000", "10000", "10000"};
+    case 'G':
+        return {"01111", "10000", "10000", "10111", "10001", "10001", "01111"};
+    case 'H':
+        return {"10001", "10001", "10001", "11111", "10001", "10001", "10001"};
+    case 'I':
+        return {"11111", "00100", "00100", "00100", "00100", "00100", "11111"};
+    case 'J':
+        return {"00111", "00010", "00010", "00010", "10010", "10010", "01100"};
+    case 'K':
+        return {"10001", "10010", "10100", "11000", "10100", "10010", "10001"};
+    case 'L':
+        return {"10000", "10000", "10000", "10000", "10000", "10000", "11111"};
+    case 'M':
+        return {"10001", "11011", "10101", "10101", "10001", "10001", "10001"};
+    case 'N':
+        return {"10001", "11001", "10101", "10011", "10001", "10001", "10001"};
+    case 'O':
+        return {"01110", "10001", "10001", "10001", "10001", "10001", "01110"};
+    case 'P':
+        return {"11110", "10001", "10001", "11110", "10000", "10000", "10000"};
+    case 'Q':
+        return {"01110", "10001", "10001", "10001", "10101", "10010", "01101"};
+    case 'R':
+        return {"11110", "10001", "10001", "11110", "10100", "10010", "10001"};
+    case 'S':
+        return {"01111", "10000", "10000", "01110", "00001", "00001", "11110"};
+    case 'T':
+        return {"11111", "00100", "00100", "00100", "00100", "00100", "00100"};
+    case 'U':
+        return {"10001", "10001", "10001", "10001", "10001", "10001", "01110"};
+    case 'V':
+        return {"10001", "10001", "10001", "10001", "10001", "01010", "00100"};
+    case 'W':
+        return {"10001", "10001", "10001", "10101", "10101", "10101", "01010"};
+    case 'X':
+        return {"10001", "10001", "01010", "00100", "01010", "10001", "10001"};
+    case 'Y':
+        return {"10001", "10001", "01010", "00100", "00100", "00100", "00100"};
+    case 'Z':
+        return {"11111", "00001", "00010", "00100", "01000", "10000", "11111"};
+    default:
+        return {"00000", "00000", "00000", "00000", "00000", "00000", "00000"};
+    }
+}
+
+void drawHudTextCentered(
+    const std::string &text,
+    float centerY,
+    float pixelSize,
+    const glm::vec4 &color)
+{
+    const float cellAdvance = pixelSize * 1.20f;
+    const float characterAdvance = cellAdvance * 6.0f;
+    const float totalWidth = text.empty()
+                                 ? 0.0f
+                                 : characterAdvance * static_cast<float>(text.size()) - cellAdvance;
+
+    float cursorX = -totalWidth * 0.5f;
+    const float topY = centerY + pixelSize * 3.5f;
+    const float pixelDrawSize = pixelSize * 0.88f;
+
+    for (char character : text)
+    {
+        const auto glyph = getBitmapGlyph(character);
+
+        for (int row = 0; row < 7; ++row)
+        {
+            for (int column = 0; column < 5; ++column)
+            {
+                if (glyph[row][column] != '1')
+                    continue;
+
+                const float left = cursorX + column * cellAdvance;
+                const float top = topY - row * cellAdvance;
+
+                drawHudRectangle(
+                    left,
+                    top - pixelDrawSize,
+                    left + pixelDrawSize,
+                    top,
+                    color);
+            }
+        }
+
+        cursorX += characterAdvance;
+    }
+}
+
+void renderGameOverScreen()
+{
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(hudShader);
+    glUniform1i(
+        glGetUniformLocation(hudShader, "screenEffectEnabled"),
+        0);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    // Darken the frozen game world behind the death message.
+    drawHudRectangle(
+        -1.0f, -1.0f, 1.0f, 1.0f,
+        glm::vec4(0.006f, 0.003f, 0.006f, 0.88f));
+
+    drawHudTextCentered(
+        "YOU DIED", 0.22f, 0.026f,
+        glm::vec4(1.0f, 0.035f, 0.025f, 1.0f));
+
+    drawHudTextCentered(
+        "PRESS R TO RESTART", -0.04f, 0.0105f,
+        glm::vec4(0.94f, 0.91f, 0.86f, 1.0f));
+
+    drawHudTextCentered(
+        "PRESS ESC TO EXIT", -0.22f, 0.0105f,
+        glm::vec4(0.72f, 0.70f, 0.68f, 1.0f));
+
+    glDisable(GL_BLEND);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
+}
+
 void renderPlayerHud()
 {
     glDisable(GL_DEPTH_TEST);
@@ -1113,6 +1317,7 @@ void updatePlayerWindowTitle()
     static int previousHealth = -1;
     static int previousStamina = -1;
     static bool previousCriticalState = false;
+    static bool previousGameOver = false;
 
     const int healthValue = static_cast<int>(std::ceil(playerHealth));
     const int staminaValue = static_cast<int>(std::ceil(playerStamina));
@@ -1120,18 +1325,30 @@ void updatePlayerWindowTitle()
 
     if (healthValue == previousHealth &&
         staminaValue == previousStamina &&
-        criticalState == previousCriticalState)
+        criticalState == previousCriticalState &&
+        gameOver == previousGameOver)
         return;
 
     previousHealth = healthValue;
     previousStamina = staminaValue;
     previousCriticalState = criticalState;
+    previousGameOver = gameOver;
 
-    const std::string title =
-        "BACKROOMS - Level 0 | HP: " +
-        std::to_string(healthValue) +
-        (criticalState ? " | LOW HEALTH!" : "") +
-        " | Stamina: " + std::to_string(staminaValue);
+    std::string title = "BACKROOMS - Level 0";
+
+    if (gameOver)
+    {
+        title += " | YOU DIED";
+    }
+    else
+    {
+        title += " | HP: " + std::to_string(healthValue);
+
+        if (criticalState)
+            title += " | LOW HEALTH!";
+
+        title += " | Stamina: " + std::to_string(staminaValue);
+    }
 
     glfwSetWindowTitle(window, title.c_str());
 }
@@ -1251,6 +1468,7 @@ int main()
         std::cout << "LEFT SHIFT - Sprint\n";
         std::cout << "F          - Toggle flashlight\n";
         std::cout << "ESC        - Exit\n";
+        std::cout << "R          - Restart after death\n";
         std::cout << "====================================\n";
         std::cout << "OpenGL: " << glGetString(GL_VERSION) << "\n";
         std::cout << "Flashlight: ON\n";
@@ -1282,21 +1500,26 @@ int main()
             processInput(deltaTime);
             audio.update(deltaTime);
 
-            damageFlashTimer = std::max(
-                0.0f, damageFlashTimer - deltaTime);
-
-            if (backroomsEntity.update(maze, cameraPosition, deltaTime))
+            if (!gameOver)
             {
-                playerHealth = std::max(0.0f, playerHealth - 20.0f);
-                damageFlashTimer = DAMAGE_FLASH_DURATION;
+                damageFlashTimer = std::max(
+                    0.0f, damageFlashTimer - deltaTime);
 
-                std::cout << "[ENTITY] You were attacked! Health: "
-                          << playerHealth << "/100\n";
-
-                if (playerHealth <= 0.0f)
+                if (backroomsEntity.update(maze, cameraPosition, deltaTime))
                 {
-                    std::cout << "\\nYOU DIED. The Backrooms entity caught you.\n";
-                    glfwSetWindowShouldClose(window, true);
+                    playerHealth = std::max(0.0f, playerHealth - 20.0f);
+                    damageFlashTimer = DAMAGE_FLASH_DURATION;
+
+                    std::cout << "[ENTITY] You were attacked! Health: "
+                              << playerHealth << "/100\n";
+
+                    if (playerHealth <= 0.0f)
+                    {
+                        gameOver = true;
+                        playerIsSprinting = false;
+                        std::cout << "\nYOU DIED. The Backrooms entity caught you.\n";
+                        std::cout << "Press R to restart or ESC to exit.\n";
+                    }
                 }
             }
 
@@ -1385,7 +1608,11 @@ int main()
 
             renderRoom(shader);
             renderBackroomsEntity(shader);
-            renderPlayerHud();
+
+            if (gameOver)
+                renderGameOverScreen();
+            else
+                renderPlayerHud();
 
             glfwSwapBuffers(window);
             glfwPollEvents();
