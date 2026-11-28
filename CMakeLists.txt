@@ -1,4 +1,3 @@
-
 cmake_minimum_required(VERSION 3.20)
 
 project(BACKROOMS LANGUAGES C CXX)
@@ -68,6 +67,7 @@ add_executable(BACKROOMS
     src/main.cpp
     src/Maze.cpp
     src/AudioManager.cpp
+    src/BackroomsEntity.cpp
 )
 
 target_link_libraries(BACKROOMS

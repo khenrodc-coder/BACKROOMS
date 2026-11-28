@@ -1,5 +1,6 @@
 
 #include <iostream>
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -16,6 +17,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include "Maze.h"
 #include "AudioManager.h"
+#include "BackroomsEntity.h"
 
 #ifndef BACKROOMS_ASSET_DIR
 #define BACKROOMS_ASSET_DIR "assets"
@@ -51,6 +53,8 @@ unsigned int VBO = 0;
 
 GLFWwindow *window = nullptr;
 Maze maze;
+BackroomsEntity backroomsEntity;
+float playerHealth = 100.0f;
 
 unsigned int wallpaperTexture = 0;
 unsigned int carpetTexture = 0;
@@ -789,6 +793,65 @@ void processInput(float deltaTime)
 }
 
 // ============================================================
+// BACKROOMS ENTITY RENDERING
+// ============================================================
+
+void renderBackroomsEntity(unsigned int shader)
+{
+    if (!backroomsEntity.isActive())
+        return;
+
+    const glm::vec3 p = backroomsEntity.getPosition();
+    const glm::vec3 forward = backroomsEntity.getForward();
+    const glm::vec3 right = glm::normalize(
+        glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));
+
+    const glm::vec3 bodyColor(0.035f, 0.025f, 0.025f);
+    const glm::vec2 uv(1.0f, 1.0f);
+
+    // Torso and head.
+    drawCube(shader, p + glm::vec3(0.0f, 1.25f, 0.0f),
+             {0.62f, 1.15f, 0.38f}, bodyColor,
+             wallpaperTexture, uv);
+
+    drawCube(shader, p + glm::vec3(0.0f, 2.05f, 0.0f),
+             {0.43f, 0.48f, 0.42f}, bodyColor,
+             wallpaperTexture, uv);
+
+    // Arms.
+    drawCube(shader, p + glm::vec3(-0.43f, 1.30f, 0.0f),
+             {0.20f, 0.95f, 0.22f}, bodyColor,
+             wallpaperTexture, uv);
+
+    drawCube(shader, p + glm::vec3(0.43f, 1.30f, 0.0f),
+             {0.20f, 0.95f, 0.22f}, bodyColor,
+             wallpaperTexture, uv);
+
+    // Legs.
+    drawCube(shader, p + glm::vec3(-0.17f, 0.45f, 0.0f),
+             {0.23f, 0.88f, 0.25f}, bodyColor,
+             wallpaperTexture, uv);
+
+    drawCube(shader, p + glm::vec3(0.17f, 0.45f, 0.0f),
+             {0.23f, 0.88f, 0.25f}, bodyColor,
+             wallpaperTexture, uv);
+
+    // Glowing red eyes facing the entity's current direction.
+    const glm::vec3 eyeCenter =
+        p + glm::vec3(0.0f, 2.08f, 0.0f) + forward * 0.225f;
+
+    const glm::vec3 eyeColor(1.0f, 0.015f, 0.01f);
+
+    drawCube(shader, eyeCenter - right * 0.105f,
+             {0.075f, 0.065f, 0.045f}, eyeColor,
+             lightTexture, uv, true);
+
+    drawCube(shader, eyeCenter + right * 0.105f,
+             {0.075f, 0.065f, 0.045f}, eyeColor,
+             lightTexture, uv, true);
+}
+
+// ============================================================
 // MAIN
 // ============================================================
 
@@ -877,6 +940,15 @@ int main()
             1.6f,
             spawn.second);
 
+        if (backroomsEntity.initialize(maze, cameraPosition))
+        {
+            std::cout << "[ENTITY] A presence is somewhere in Level 0.\n";
+        }
+        else
+        {
+            std::cout << "[ENTITY WARNING] Could not find a spawn location.\n";
+        }
+
         std::cout
             << "Procedural maze generated: "
             << maze.getWidth() << " x "
@@ -917,6 +989,26 @@ int main()
 
             processInput(deltaTime);
             audio.update(deltaTime);
+
+            if (backroomsEntity.update(maze, cameraPosition, deltaTime))
+            {
+                playerHealth = std::max(0.0f, playerHealth - 20.0f);
+
+                std::cout << "[ENTITY] You were attacked! Health: "
+                          << playerHealth << "/100\n";
+
+                const std::string title =
+                    "BACKROOMS - Level 0 | Health: " +
+                    std::to_string(static_cast<int>(playerHealth));
+
+                glfwSetWindowTitle(window, title.c_str());
+
+                if (playerHealth <= 0.0f)
+                {
+                    std::cout << "\\nYOU DIED. The Backrooms entity caught you.\n";
+                    glfwSetWindowShouldClose(window, true);
+                }
+            }
 
             glClearColor(
                 0.12f,
@@ -1000,6 +1092,7 @@ int main()
                 flashlightEnabled ? 1 : 0);
 
             renderRoom(shader);
+            renderBackroomsEntity(shader);
 
             glfwSwapBuffers(window);
             glfwPollEvents();

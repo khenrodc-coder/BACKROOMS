@@ -367,6 +367,7 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
     <ClCompile Include="C:\Users\Khen\OneDrive\Desktop\BACKROOMS\src\main.cpp" />
     <ClCompile Include="C:\Users\Khen\OneDrive\Desktop\BACKROOMS\src\Maze.cpp" />
     <ClCompile Include="C:\Users\Khen\OneDrive\Desktop\BACKROOMS\src\AudioManager.cpp" />
+    <ClCompile Include="C:\Users\Khen\OneDrive\Desktop\BACKROOMS\src\BackroomsEntity.cpp" />
   </ItemGroup>
   <ItemGroup />
   <ItemGroup>
