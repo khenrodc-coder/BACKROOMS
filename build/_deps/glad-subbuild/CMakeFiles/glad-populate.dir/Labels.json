@@ -1,0 +1,46 @@
+{
+	"sources" : 
+	[
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/glad-populate"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/e4c8a8786c9ce430548fa8502a117b47/glad-populate.rule"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/d4c15f423eae8ba167dcfe692ffd3d90/glad-populate-complete.rule"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/7a559c793128f230aa89af25d2195b1b/glad-populate-build.rule"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/7a559c793128f230aa89af25d2195b1b/glad-populate-configure.rule"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/7a559c793128f230aa89af25d2195b1b/glad-populate-download.rule"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/7a559c793128f230aa89af25d2195b1b/glad-populate-install.rule"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/7a559c793128f230aa89af25d2195b1b/glad-populate-mkdir.rule"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/7a559c793128f230aa89af25d2195b1b/glad-populate-patch.rule"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/7a559c793128f230aa89af25d2195b1b/glad-populate-test.rule"
+		},
+		{
+			"file" : "C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glad-subbuild/CMakeFiles/7a559c793128f230aa89af25d2195b1b/glad-populate-update.rule"
+		}
+	],
+	"target" : 
+	{
+		"labels" : 
+		[
+			"glad-populate"
+		],
+		"name" : "glad-populate"
+	}
+}

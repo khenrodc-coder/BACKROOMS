@@ -1,0 +1,10 @@
+^C:\USERS\KHEN\ONEDRIVE\DESKTOP\BACKROOMS\BUILD\CMAKEFILES\9317333A5D37C554FAB2255A1C8D5F77\GENERATE.STAMP.RULE
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SC:/Users/Khen/OneDrive/Desktop/BACKROOMS -BC:/Users/Khen/OneDrive/Desktop/BACKROOMS/build --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/BACKROOMS.slnx
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

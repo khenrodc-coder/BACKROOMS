@@ -1,0 +1,14 @@
+# Target labels
+ glfw-populate
+# Source files and their labels
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/glfw-populate
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/6953e4edf56a714813fd32138458fe15/glfw-populate.rule
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/f038dae13ee6e8482dd9d848e21fac52/glfw-populate-complete.rule
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/91e76ff53c05f9d901d9ab2b74fc4ca7/glfw-populate-build.rule
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/91e76ff53c05f9d901d9ab2b74fc4ca7/glfw-populate-configure.rule
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/91e76ff53c05f9d901d9ab2b74fc4ca7/glfw-populate-download.rule
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/91e76ff53c05f9d901d9ab2b74fc4ca7/glfw-populate-install.rule
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/91e76ff53c05f9d901d9ab2b74fc4ca7/glfw-populate-mkdir.rule
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/91e76ff53c05f9d901d9ab2b74fc4ca7/glfw-populate-patch.rule
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/91e76ff53c05f9d901d9ab2b74fc4ca7/glfw-populate-test.rule
+C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/glfw-subbuild/CMakeFiles/91e76ff53c05f9d901d9ab2b74fc4ca7/glfw-populate-update.rule
