@@ -55,6 +55,17 @@ GLFWwindow *window = nullptr;
 Maze maze;
 BackroomsEntity backroomsEntity;
 float playerHealth = 100.0f;
+float playerStamina = 100.0f;
+const float MAX_PLAYER_HEALTH = 100.0f;
+const float MAX_PLAYER_STAMINA = 100.0f;
+const float STAMINA_DRAIN_RATE = 32.0f;
+const float STAMINA_REGEN_RATE = 22.0f;
+const float MIN_STAMINA_TO_SPRINT = 1.0f;
+bool playerIsSprinting = false;
+
+unsigned int hudVAO = 0;
+unsigned int hudVBO = 0;
+unsigned int hudShader = 0;
 
 unsigned int wallpaperTexture = 0;
 unsigned int carpetTexture = 0;
@@ -736,15 +747,6 @@ void processInput(float deltaTime)
         flashlightKeyPressed = false;
     }
 
-    float currentSpeed = movementSpeed;
-
-    if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS)
-    {
-        currentSpeed = sprintSpeed;
-    }
-
-    float velocity = currentSpeed * deltaTime;
-
     glm::vec3 forward(
         cameraFront.x,
         0.0f,
@@ -770,7 +772,36 @@ void processInput(float deltaTime)
     if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
         movement += right;
 
-    if (glm::length(movement) > 0.001f)
+    const bool isMoving = glm::length(movement) > 0.001f;
+    const bool sprintKeyHeld =
+        glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS;
+
+    // Sprint only while moving and while stamina is available.
+    playerIsSprinting =
+        isMoving && sprintKeyHeld &&
+        playerStamina > MIN_STAMINA_TO_SPRINT;
+
+    if (playerIsSprinting)
+    {
+        playerStamina = std::max(
+            0.0f,
+            playerStamina - STAMINA_DRAIN_RATE * deltaTime);
+
+        if (playerStamina <= 0.0f)
+            playerIsSprinting = false;
+    }
+    else
+    {
+        playerStamina = std::min(
+            MAX_PLAYER_STAMINA,
+            playerStamina + STAMINA_REGEN_RATE * deltaTime);
+    }
+
+    const float currentSpeed =
+        playerIsSprinting ? sprintSpeed : movementSpeed;
+    const float velocity = currentSpeed * deltaTime;
+
+    if (isMoving)
     {
         movement = glm::normalize(movement);
 
@@ -852,6 +883,176 @@ void renderBackroomsEntity(unsigned int shader)
 }
 
 // ============================================================
+// SIMPLE 2D PLAYER HUD (HEALTH + STAMINA)
+// ============================================================
+
+unsigned int createHudShader()
+{
+    const std::string vertexSource = R"(
+        #version 330 core
+        layout (location = 0) in vec2 aPosition;
+        layout (location = 1) in vec3 aColor;
+        out vec3 vertexColor;
+        void main()
+        {
+            vertexColor = aColor;
+            gl_Position = vec4(aPosition, 0.0, 1.0);
+        }
+    )";
+
+    const std::string fragmentSource = R"(
+        #version 330 core
+        in vec3 vertexColor;
+        out vec4 FragColor;
+        void main()
+        {
+            FragColor = vec4(vertexColor, 1.0);
+        }
+    )";
+
+    const unsigned int vertexShader =
+        compileShader(GL_VERTEX_SHADER, vertexSource);
+    const unsigned int fragmentShader =
+        compileShader(GL_FRAGMENT_SHADER, fragmentSource);
+
+    const unsigned int program = glCreateProgram();
+    glAttachShader(program, vertexShader);
+    glAttachShader(program, fragmentShader);
+    glLinkProgram(program);
+
+    glDeleteShader(vertexShader);
+    glDeleteShader(fragmentShader);
+
+    int success = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &success);
+
+    if (!success)
+    {
+        char infoLog[2048] = {};
+        glGetProgramInfoLog(program, sizeof(infoLog), nullptr, infoLog);
+        glDeleteProgram(program);
+        throw std::runtime_error(
+            std::string("HUD shader linking failed:\n") + infoLog);
+    }
+
+    return program;
+}
+
+void setupHudGeometry()
+{
+    glGenVertexArrays(1, &hudVAO);
+    glGenBuffers(1, &hudVBO);
+
+    glBindVertexArray(hudVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, hudVBO);
+    glBufferData(
+        GL_ARRAY_BUFFER,
+        6 * 5 * sizeof(float),
+        nullptr,
+        GL_DYNAMIC_DRAW);
+
+    glVertexAttribPointer(
+        0, 2, GL_FLOAT, GL_FALSE,
+        5 * sizeof(float), (void *)0);
+    glEnableVertexAttribArray(0);
+
+    glVertexAttribPointer(
+        1, 3, GL_FLOAT, GL_FALSE,
+        5 * sizeof(float), (void *)(2 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+}
+
+void drawHudRectangle(
+    float left, float bottom, float right, float top,
+    const glm::vec3 &color)
+{
+    const float vertices[] =
+        {
+            left, bottom, color.r, color.g, color.b,
+            right, bottom, color.r, color.g, color.b,
+            right, top, color.r, color.g, color.b,
+            left, bottom, color.r, color.g, color.b,
+            right, top, color.r, color.g, color.b,
+            left, top, color.r, color.g, color.b};
+
+    glBindBuffer(GL_ARRAY_BUFFER, hudVBO);
+    glBufferSubData(
+        GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
+    glBindVertexArray(hudVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+void renderPlayerHud()
+{
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(hudShader);
+
+    const float barLeft = -0.95f;
+    const float barRight = -0.57f;
+    const float barHeight = 0.045f;
+
+    // Health bar: green, yellow, then red as health gets low.
+    const float healthRatio = glm::clamp(
+        playerHealth / MAX_PLAYER_HEALTH, 0.0f, 1.0f);
+
+    glm::vec3 healthColor(0.12f, 0.82f, 0.25f);
+    if (healthRatio <= 0.25f)
+        healthColor = glm::vec3(0.90f, 0.12f, 0.10f);
+    else if (healthRatio <= 0.50f)
+        healthColor = glm::vec3(0.95f, 0.62f, 0.10f);
+
+    drawHudRectangle(
+        barLeft, 0.875f, barRight, 0.875f + barHeight,
+        glm::vec3(0.055f, 0.055f, 0.055f));
+    drawHudRectangle(
+        barLeft, 0.875f,
+        barLeft + (barRight - barLeft) * healthRatio,
+        0.875f + barHeight,
+        healthColor);
+
+    // Stamina bar.
+    const float staminaRatio = glm::clamp(
+        playerStamina / MAX_PLAYER_STAMINA, 0.0f, 1.0f);
+
+    drawHudRectangle(
+        barLeft, 0.805f, barRight, 0.805f + barHeight,
+        glm::vec3(0.055f, 0.055f, 0.055f));
+    drawHudRectangle(
+        barLeft, 0.805f,
+        barLeft + (barRight - barLeft) * staminaRatio,
+        0.805f + barHeight,
+        glm::vec3(0.12f, 0.62f, 0.95f));
+
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
+}
+
+void updatePlayerWindowTitle()
+{
+    static int previousHealth = -1;
+    static int previousStamina = -1;
+
+    const int healthValue = static_cast<int>(std::ceil(playerHealth));
+    const int staminaValue = static_cast<int>(std::ceil(playerStamina));
+
+    if (healthValue == previousHealth && staminaValue == previousStamina)
+        return;
+
+    previousHealth = healthValue;
+    previousStamina = staminaValue;
+
+    const std::string title =
+        "BACKROOMS - Level 0 | HP: " +
+        std::to_string(healthValue) +
+        " | Stamina: " + std::to_string(staminaValue);
+
+    glfwSetWindowTitle(window, title.c_str());
+}
+
+// ============================================================
 // MAIN
 // ============================================================
 
@@ -923,6 +1124,8 @@ int main()
             std::string(BACKROOMS_ASSET_DIR) + "/audio");
 
         setupGeometry();
+        hudShader = createHudShader();
+        setupHudGeometry();
 
         // Load environment textures once.
         loadEnvironmentTextures();
@@ -970,6 +1173,11 @@ int main()
         std::cout << "Fluorescent lighting: ON\n";
         std::cout << "====================================\n\n";
 
+        updatePlayerWindowTitle();
+
+        std::cout << "HEALTH   - 100 (shown in HUD)\n";
+        std::cout << "STAMINA  - Sprint drains it; walking restores it\n";
+
         float lastFrame = 0.0f;
 
         while (!glfwWindowShouldClose(window))
@@ -997,18 +1205,14 @@ int main()
                 std::cout << "[ENTITY] You were attacked! Health: "
                           << playerHealth << "/100\n";
 
-                const std::string title =
-                    "BACKROOMS - Level 0 | Health: " +
-                    std::to_string(static_cast<int>(playerHealth));
-
-                glfwSetWindowTitle(window, title.c_str());
-
                 if (playerHealth <= 0.0f)
                 {
                     std::cout << "\\nYOU DIED. The Backrooms entity caught you.\n";
                     glfwSetWindowShouldClose(window, true);
                 }
             }
+
+            updatePlayerWindowTitle();
 
             glClearColor(
                 0.12f,
@@ -1093,6 +1297,7 @@ int main()
 
             renderRoom(shader);
             renderBackroomsEntity(shader);
+            renderPlayerHud();
 
             glfwSwapBuffers(window);
             glfwPollEvents();
@@ -1108,6 +1313,9 @@ int main()
         glDeleteVertexArrays(1, &VAO);
         glDeleteBuffers(1, &VBO);
         glDeleteProgram(shader);
+        glDeleteProgram(hudShader);
+        glDeleteVertexArrays(1, &hudVAO);
+        glDeleteBuffers(1, &hudVBO);
 
         glfwDestroyWindow(window);
         glfwTerminate();
