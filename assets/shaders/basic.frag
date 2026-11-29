@@ -20,6 +20,15 @@ uniform float roomLightIntensity;
 uniform int isEmissive;
 uniform int surfaceType;
 
+// ============================================================
+// ATMOSPHERIC DISTANCE FOG
+// ============================================================
+
+uniform vec3 fogColor;
+uniform float fogStart;
+uniform float fogEnd;
+uniform int fogEnabled;
+
 // Local fluorescent light sources.
 #define MAX_CEILING_LIGHTS 32
 
@@ -329,15 +338,22 @@ void main()
             normalize(flashlightDirection)
         );
 
-        float innerCutoff = cos(radians(12.5));
-        float outerCutoff = cos(radians(19.0));
+        // Smooth flashlight beam with a soft outer edge.
+float innerCutoff = cos(radians(12.5));
+float outerCutoff = cos(radians(19.0));
 
-        float intensity = clamp(
-            (theta - outerCutoff) /
-            (innerCutoff - outerCutoff),
-            0.0,
-            1.0
-        );
+float intensity = smoothstep(
+    outerCutoff,
+    innerCutoff,
+    theta
+);
+
+// Brighter central hotspot.
+float beamCore = smoothstep(
+    cos(radians(10.0)),
+    cos(radians(2.5)),
+    theta
+);
 
         float diffuse = max(
             dot(normal, lightDirection),
@@ -358,13 +374,66 @@ void main()
             vec3(1.0, 0.96, 0.84);
 
         lighting +=
-            surfaceColor *
-            flashlightColor *
-            diffuse *
-            intensity *
-            flashlightAttenuation *
-            3.2;
+    surfaceColor *
+    flashlightColor *
+    diffuse *
+    intensity *
+    flashlightAttenuation *
+    (3.2 + beamCore * 0.7);
     }
 
-    FragColor = vec4(lighting, 1.0);
+    // ========================================================
+// ATMOSPHERIC DISTANCE FOG
+// ========================================================
+
+if (fogEnabled == 1)
+{
+    float cameraDistance = length(viewPos - FragPos);
+
+    float fogFactor = clamp(
+        (cameraDistance - fogStart) /
+        (fogEnd - fogStart),
+        0.0,
+        1.0
+    );
+
+    // Smooth the transition into the distant fog.
+    fogFactor = fogFactor * fogFactor *
+                (3.0 - 2.0 * fogFactor);
+
+    lighting = mix(
+        lighting,
+        fogColor,
+        fogFactor
+    );
+}
+
+// ========================================================
+// CINEMATIC BACKROOMS COLOR GRADING
+// ========================================================
+
+// Slightly increase cinematic contrast.
+vec3 gradedColor =
+    (lighting - vec3(0.18)) * 1.08 + vec3(0.18);
+
+// Subtle aged-yellow environmental color.
+gradedColor *= vec3(1.025, 1.0, 0.965);
+
+// Preserve most original color while slightly
+// reducing the overly clean appearance.
+float luminance = dot(
+    gradedColor,
+    vec3(0.299, 0.587, 0.114)
+);
+
+gradedColor = mix(
+    vec3(luminance),
+    gradedColor,
+    1.06
+);
+
+// Prevent invalid negative color values.
+gradedColor = max(gradedColor, vec3(0.0));
+
+FragColor = vec4(gradedColor, 1.0);
 }

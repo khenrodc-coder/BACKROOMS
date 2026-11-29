@@ -1981,44 +1981,130 @@ unsigned int createHudShader()
     )";
 
     const std::string fragmentSource = R"(
-        #version 330 core
-        in vec4 vertexColor;
-        out vec4 FragColor;
+    #version 330 core
 
-        uniform int screenEffectEnabled;
-        uniform vec2 screenSize;
-        uniform float damageFlash;
-        uniform float lowHealthStrength;
-        uniform float effectTime;
+    in vec4 vertexColor;
+    out vec4 FragColor;
 
-        void main()
+    uniform int screenEffectEnabled;
+    uniform vec2 screenSize;
+    uniform float damageFlash;
+    uniform float lowHealthStrength;
+    uniform float effectTime;
+
+    // Small animated screen noise.
+    float hashNoise(vec2 p)
+    {
+        return fract(
+            sin(dot(p, vec2(127.1, 311.7))) *
+            43758.5453
+        );
+    }
+
+    void main()
+    {
+        if (screenEffectEnabled == 0)
         {
-            if (screenEffectEnabled == 0)
-            {
-                FragColor = vertexColor;
-                return;
-            }
-
-            vec2 uv = gl_FragCoord.xy / max(screenSize, vec2(1.0));
-            float aspect = screenSize.x / max(screenSize.y, 1.0);
-            vec2 centered = (uv - vec2(0.5)) * vec2(aspect, 1.0);
-            float edgeDistance = length(centered);
-
-            // Red vignette grows stronger as health becomes critical.
-            float vignette = smoothstep(0.22, 0.78, edgeDistance);
-
-            // A subtle pulse gives the low-health state a heartbeat-like rhythm.
-            float pulse = 0.5 + 0.5 * sin(effectTime * 7.5);
-            float criticalAlpha =
-                lowHealthStrength * vignette * (0.20 + pulse * 0.20);
-
-            // A brief, stronger flash appears immediately after an attack.
-            float hitAlpha = damageFlash * 0.48;
-            float finalAlpha = clamp(max(hitAlpha, criticalAlpha), 0.0, 0.62);
-
-            FragColor = vec4(0.72, 0.015, 0.02, finalAlpha);
+            FragColor = vertexColor;
+            return;
         }
-    )";
+
+        vec2 uv =
+            gl_FragCoord.xy /
+            max(screenSize, vec2(1.0));
+
+        float aspect =
+            screenSize.x /
+            max(screenSize.y, 1.0);
+
+        vec2 centered =
+            (uv - vec2(0.5)) *
+            vec2(aspect, 1.0);
+
+        float edgeDistance = length(centered);
+
+        // ----------------------------------------------------
+        // CINEMATIC DARK VIGNETTE
+        // ----------------------------------------------------
+
+        float vignette = smoothstep(
+            0.35,
+            0.90,
+            edgeDistance
+        );
+
+        float vignetteAlpha =
+            vignette * 0.18;
+
+        vec3 overlayColor = vec3(0.0);
+        float overlayAlpha = vignetteAlpha;
+
+        // ----------------------------------------------------
+        // LOW HEALTH PULSE
+        // ----------------------------------------------------
+
+        float pulse =
+            0.5 + 0.5 * sin(effectTime * 7.5);
+
+        float criticalAlpha =
+            lowHealthStrength *
+            smoothstep(0.22, 0.78, edgeDistance) *
+            (0.20 + pulse * 0.20);
+
+        // ----------------------------------------------------
+        // DAMAGE FLASH
+        // ----------------------------------------------------
+
+        float hitAlpha = damageFlash * 0.48;
+
+        float redAlpha = clamp(
+            max(hitAlpha, criticalAlpha),
+            0.0,
+            0.62
+        );
+
+        vec3 redColor =
+            vec3(0.72, 0.015, 0.02);
+
+        overlayColor = mix(
+            overlayColor,
+            redColor,
+            redAlpha
+        );
+
+        overlayAlpha =
+            redAlpha +
+            overlayAlpha * (1.0 - redAlpha);
+
+        // ----------------------------------------------------
+        // SUBTLE ANIMATED FILM GRAIN
+        // ----------------------------------------------------
+
+        float grain = hashNoise(
+            floor(gl_FragCoord.xy) +
+            vec2(effectTime * 73.0, effectTime * 41.0)
+        );
+
+        float grainAlpha = 0.018;
+
+        vec3 grainColor = vec3(grain);
+
+        overlayColor = mix(
+            overlayColor,
+            grainColor,
+            grainAlpha
+        );
+
+        overlayAlpha =
+            grainAlpha +
+            overlayAlpha * (1.0 - grainAlpha);
+
+        FragColor = vec4(
+            overlayColor,
+            clamp(overlayAlpha, 0.0, 0.70)
+        );
+    }
+)";
 
     const unsigned int vertexShader =
         compileShader(GL_VERTEX_SHADER, vertexSource);
@@ -2917,6 +3003,28 @@ int main()
                 glGetUniformLocation(shader, "viewPos"),
                 1,
                 glm::value_ptr(cameraPosition));
+
+            // ========================================================
+            // ATMOSPHERIC DISTANCE FOG
+            // ========================================================
+
+            glUniform3f(
+                glGetUniformLocation(shader, "fogColor"),
+                0.16f,
+                0.145f,
+                0.105f);
+
+            glUniform1f(
+                glGetUniformLocation(shader, "fogStart"),
+                7.0f);
+
+            glUniform1f(
+                glGetUniformLocation(shader, "fogEnd"),
+                28.0f);
+
+            glUniform1i(
+                glGetUniformLocation(shader, "fogEnabled"),
+                1);
 
             glUniform3fv(
                 glGetUniformLocation(
