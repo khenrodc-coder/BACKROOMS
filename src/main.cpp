@@ -3376,8 +3376,10 @@ int main()
                     playerIsMoving,
                     playerIsSprinting);
 
-                // Random audio and visual horror events only advance during play.
-                audio.update(deltaTime);
+                // Stage 4.7 - Update horror audio with maze wall awareness.
+                audio.update(
+                    deltaTime,
+                    maze);
 
                 updateHorrorEvents(deltaTime);
                 updateFlashlightBattery(deltaTime);

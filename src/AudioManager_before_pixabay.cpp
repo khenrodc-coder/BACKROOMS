@@ -1,0 +1,750 @@
+#define MINIAUDIO_IMPLEMENTATION
+#include "miniaudio.h"
+
+#include "AudioManager.h"
+
+#include <iostream>
+#include <filesystem>
+#include <algorithm>
+#include <cmath>
+
+AudioManager::AudioManager()
+    : randomGenerator(std::random_device{}())
+{
+}
+
+AudioManager::~AudioManager()
+{
+    shutdown();
+}
+
+float AudioManager::randomInterval(float minimum, float maximum)
+{
+    std::uniform_real_distribution<float> distribution(
+        minimum,
+        maximum);
+
+    return distribution(randomGenerator);
+}
+
+bool AudioManager::initialize(const std::string &audioDirectory)
+{
+    if (engineInitialized)
+        return true;
+
+    ma_result result = ma_engine_init(nullptr, &engine);
+
+    if (result != MA_SUCCESS)
+    {
+        std::cerr
+            << "[AUDIO ERROR] Failed to initialize miniaudio: "
+            << ma_result_description(result)
+            << std::endl;
+
+        return false;
+    }
+
+    engineInitialized = true;
+
+    std::cout << "[AUDIO] Miniaudio initialized successfully.\n";
+
+    const std::string ambienceDirectory =
+        audioDirectory + "/ambience/";
+
+    const std::string sfxDirectory =
+        audioDirectory + "/sfx/";
+
+    // Audio asset paths.
+    const std::string roomHumPath =
+        ambienceDirectory + "room_hum.wav";
+
+    const std::string fluorescentPath =
+        ambienceDirectory + "fluorescent_buzz.wav";
+
+    footstepsPath =
+        sfxDirectory + "distant_footsteps.wav";
+
+    const std::string distantNoisePath =
+        sfxDirectory + "distant_noise.wav";
+
+    // Stage 4.4 - Separate player breathing sound.
+    const std::string playerBreathingPath =
+        sfxDirectory + "player_breathing.wav";
+
+    // Separate sound used for the player's own footsteps.
+    const std::string playerFootstepPath =
+        sfxDirectory + "player_footstep.wav";
+
+    // Check optional audio assets.
+    auto loadLoop = [&](const std::string &path,
+                        ma_sound &sound,
+                        bool &initialized,
+                        float volume)
+    {
+        if (!std::filesystem::exists(path))
+        {
+            std::cerr
+                << "[AUDIO WARNING] Missing sound: "
+                << path
+                << std::endl;
+
+            return;
+        }
+
+        ma_result loadResult = ma_sound_init_from_file(
+            &engine,
+            path.c_str(),
+            0,
+            nullptr,
+            nullptr,
+            &sound);
+
+        if (loadResult != MA_SUCCESS)
+        {
+            std::cerr
+                << "[AUDIO WARNING] Could not load: "
+                << path
+                << " - "
+                << ma_result_description(loadResult)
+                << std::endl;
+
+            return;
+        }
+
+        initialized = true;
+
+        ma_sound_set_looping(&sound, MA_TRUE);
+        ma_sound_set_volume(&sound, volume);
+
+        ma_sound_start(&sound);
+
+        std::cout
+            << "[AUDIO] Playing ambience: "
+            << path
+            << std::endl;
+    };
+
+    // Continuous room ambience.
+    loadLoop(
+        roomHumPath,
+        roomHum,
+        roomHumInitialized,
+        ambienceVolume);
+
+    // Fluorescent buzzing.
+    loadLoop(
+        fluorescentPath,
+        fluorescentBuzz,
+        fluorescentBuzzInitialized,
+        ambienceVolume * 0.65f);
+
+    footstepsAvailable =
+        std::filesystem::exists(footstepsPath);
+
+    distantNoiseAvailable =
+        std::filesystem::exists(distantNoisePath);
+
+    // ============================================================
+    // STAGE 4.4 - LOAD PLAYER BREATHING
+    // ============================================================
+
+    if (std::filesystem::exists(playerBreathingPath))
+    {
+        ma_result breathingResult = ma_sound_init_from_file(
+            &engine,
+            playerBreathingPath.c_str(),
+            0,
+            nullptr,
+            nullptr,
+            &playerBreathingSound);
+
+        if (breathingResult == MA_SUCCESS)
+        {
+            playerBreathingInitialized = true;
+
+            // Breathing is heard internally, not as a world sound.
+            ma_sound_set_spatialization_enabled(
+                &playerBreathingSound,
+                MA_FALSE);
+
+            // Keep the breathing sound running as a loop.
+            ma_sound_set_looping(
+                &playerBreathingSound,
+                MA_TRUE);
+
+            // Start silently. The update function will control volume.
+            ma_sound_set_volume(
+                &playerBreathingSound,
+                0.0f);
+
+            ma_sound_start(&playerBreathingSound);
+
+            std::cout
+                << "[AUDIO] Player breathing loaded successfully.\n";
+        }
+        else
+        {
+            std::cerr
+                << "[AUDIO WARNING] Could not load player breathing: "
+                << ma_result_description(breathingResult)
+                << std::endl;
+        }
+    }
+    else
+    {
+        std::cerr
+            << "[AUDIO WARNING] Missing player breathing sound: "
+            << playerBreathingPath
+            << std::endl;
+    }
+
+    // Load the player's footstep sound once.
+    if (std::filesystem::exists(playerFootstepPath))
+    {
+        ma_result footstepResult = ma_sound_init_from_file(
+            &engine,
+            playerFootstepPath.c_str(),
+            0,
+            nullptr,
+            nullptr,
+            &playerFootstepSound);
+
+        if (footstepResult == MA_SUCCESS)
+        {
+            playerFootstepInitialized = true;
+
+            ma_sound_set_spatialization_enabled(
+                &playerFootstepSound,
+                MA_TRUE);
+
+            ma_sound_set_volume(
+                &playerFootstepSound,
+                sfxVolume * 0.75f);
+
+            std::cout
+                << "[AUDIO] Player footsteps loaded successfully.\n";
+        }
+        else
+        {
+            std::cerr
+                << "[AUDIO WARNING] Could not load player footsteps: "
+                << ma_result_description(footstepResult)
+                << std::endl;
+        }
+    }
+    else
+    {
+        std::cerr
+            << "[AUDIO WARNING] Missing player footstep sound: "
+            << playerFootstepPath
+            << std::endl;
+    }
+
+    if (!footstepsAvailable)
+    {
+        std::cerr
+            << "[AUDIO WARNING] Missing sound: "
+            << footstepsPath
+            << std::endl;
+    }
+
+    if (!distantNoiseAvailable)
+    {
+        std::cerr
+            << "[AUDIO WARNING] Missing sound: "
+            << distantNoisePath
+            << std::endl;
+    }
+
+    eventTimer = 0.0f;
+    nextEventTime = randomInterval(18.0f, 35.0f);
+
+    return true;
+}
+
+// ============================================================
+// STAGE 4.3 - PLAYER FOOTSTEP PLAYBACK
+// ============================================================
+
+void AudioManager::updatePlayerFootsteps(
+    float deltaTime,
+    bool isMoving,
+    bool isSprinting)
+{
+    if (!engineInitialized || !playerFootstepInitialized)
+        return;
+
+    // Do not generate footsteps when the player is standing still.
+    if (!isMoving)
+    {
+        footstepTimer = 0.0f;
+        return;
+    }
+
+    // Choose the interval based on player movement speed.
+    const float interval = isSprinting
+                               ? sprintingFootstepInterval
+                               : walkingFootstepInterval;
+
+    footstepTimer += deltaTime;
+
+    if (footstepTimer < interval)
+        return;
+
+    footstepTimer = 0.0f;
+
+    // Keep the sound source positioned at the player's feet.
+    ma_sound_set_position(
+        &playerFootstepSound,
+        listenerPositionX,
+        0.0f,
+        listenerPositionZ);
+
+    // Restart the short footstep sample.
+    ma_sound_stop(&playerFootstepSound);
+
+    ma_sound_seek_to_pcm_frame(
+        &playerFootstepSound,
+        0);
+
+    ma_sound_start(&playerFootstepSound);
+}
+
+// ============================================================
+// STAGE 4.4 - STAMINA-BASED PLAYER BREATHING
+// ============================================================
+
+void AudioManager::updatePlayerBreathing(
+    float deltaTime,
+    bool isMoving,
+    bool isSprinting,
+    float staminaRatio)
+{
+    if (!engineInitialized || !playerBreathingInitialized)
+        return;
+
+    // Keep stamina within the valid 0.0 to 1.0 range.
+    staminaRatio = std::clamp(
+        staminaRatio,
+        0.0f,
+        1.0f);
+
+    // Calculate breathing intensity.
+    float targetIntensity = 0.08f;
+
+    if (isMoving)
+        targetIntensity = 0.16f;
+
+    if (isSprinting)
+        targetIntensity = 0.38f;
+
+    // Exhaustion makes breathing heavier.
+    const float exhaustion = 1.0f - staminaRatio;
+
+    targetIntensity += exhaustion * 0.30f;
+
+    targetIntensity = std::clamp(
+        targetIntensity,
+        0.0f,
+        0.65f);
+
+    targetBreathingVolume = targetIntensity;
+
+    // Smoothly transition instead of changing volume instantly.
+    const float smoothingSpeed =
+        targetBreathingVolume > currentBreathingVolume
+            ? 2.5f
+            : 1.2f;
+
+    currentBreathingVolume +=
+        (targetBreathingVolume - currentBreathingVolume) *
+        (std::min)(1.0f, deltaTime * smoothingSpeed);
+
+    // Respect the existing SFX volume setting.
+    ma_sound_set_volume(
+        &playerBreathingSound,
+        currentBreathingVolume * sfxVolume);
+}
+// ============================================================
+// STAGE 4.5 - DYNAMIC ENVIRONMENTAL AMBIENCE
+// ============================================================
+
+void AudioManager::updateEnvironmentalAmbience(
+    float deltaTime,
+    float wallDensity)
+{
+    if (!engineInitialized)
+        return;
+
+    // Keep wall density within 0.0 to 1.0.
+    wallDensity = std::clamp(
+        wallDensity,
+        0.0f,
+        1.0f);
+
+    // Enclosed areas produce a stronger room hum.
+    targetRoomHumVolume =
+        ambienceVolume *
+        (0.85f + wallDensity * 0.30f);
+
+    // Fluorescent buzzing becomes slightly more noticeable
+    // in enclosed areas.
+    targetFluorescentVolume =
+        ambienceVolume *
+        0.65f *
+        (0.90f + wallDensity * 0.20f);
+
+    // Smooth transitions between environmental sound levels.
+    const float transitionSpeed = 1.5f;
+
+    const float blend = (std::min)(1.0f,
+                                   deltaTime * transitionSpeed);
+
+    currentRoomHumVolume +=
+        (targetRoomHumVolume - currentRoomHumVolume) * blend;
+
+    currentFluorescentVolume +=
+        (targetFluorescentVolume - currentFluorescentVolume) * blend;
+
+    // Apply the updated levels to initialized sounds.
+    if (roomHumInitialized)
+    {
+        ma_sound_set_volume(
+            &roomHum,
+            currentRoomHumVolume);
+    }
+
+    if (fluorescentBuzzInitialized)
+    {
+        ma_sound_set_volume(
+            &fluorescentBuzz,
+            currentFluorescentVolume);
+    }
+}
+
+void AudioManager::update(float deltaTime, const Maze &maze)
+{
+    if (!engineInitialized)
+        return;
+
+    eventTimer += deltaTime;
+
+    if (eventTimer >= nextEventTime)
+    {
+        eventTimer = 0.0f;
+
+        // Stage 4.6 - More unpredictable horror event timing.
+        nextEventTime =
+            randomInterval(14.0f, 42.0f);
+
+        playRandomHorrorEvent(maze);
+    }
+}
+
+// ============================================================
+// STAGE 4.1 - 3D AUDIO LISTENER
+// ============================================================
+
+void AudioManager::setListenerPosition(
+    float x,
+    float y,
+    float z)
+{
+    // Store the player's current position.
+    listenerPositionX = x;
+    listenerPositionY = y;
+    listenerPositionZ = z;
+
+    if (!engineInitialized)
+        return;
+
+    ma_engine_listener_set_position(
+        &engine,
+        0,
+        x,
+        y,
+        z);
+}
+
+void AudioManager::setListenerDirection(
+    float x,
+    float y,
+    float z)
+{
+    if (!engineInitialized)
+        return;
+
+    ma_engine_listener_set_direction(
+        &engine,
+        0,
+        x,
+        y,
+        z);
+}
+// ============================================================
+// STAGE 4.7 - COUNT WALLS BETWEEN PLAYER AND SOUND
+// ============================================================
+
+static int countWallsBetween(
+    const Maze &maze,
+    float startX,
+    float startZ,
+    float endX,
+    float endZ)
+{
+    int startCol = maze.worldToCol(startX);
+    int startRow = maze.worldToRow(startZ);
+
+    int endCol = maze.worldToCol(endX);
+    int endRow = maze.worldToRow(endZ);
+
+    int deltaCol = std::abs(endCol - startCol);
+    int deltaRow = std::abs(endRow - startRow);
+
+    int stepCol = startCol < endCol ? 1 : -1;
+    int stepRow = startRow < endRow ? 1 : -1;
+
+    int error = deltaCol - deltaRow;
+    int wallCount = 0;
+
+    int currentCol = startCol;
+    int currentRow = startRow;
+
+    while (currentCol != endCol || currentRow != endRow)
+    {
+        int doubledError = 2 * error;
+
+        if (doubledError > -deltaRow)
+        {
+            error -= deltaRow;
+            currentCol += stepCol;
+        }
+
+        if (doubledError < deltaCol)
+        {
+            error += deltaCol;
+            currentRow += stepRow;
+        }
+
+        // Do not count the sound source's own cell.
+        if (currentCol == endCol && currentRow == endRow)
+            break;
+
+        if (!maze.isWalkable(currentRow, currentCol))
+            ++wallCount;
+    }
+
+    return wallCount;
+}
+
+void AudioManager::playRandomHorrorEvent(const Maze &maze)
+{
+
+    if (!engineInitialized)
+        return;
+
+    if (!footstepsAvailable && !distantNoiseAvailable)
+        return;
+
+    // Do not interrupt an event that is already playing.
+    if (eventSoundInitialized)
+    {
+        if (ma_sound_is_playing(&eventSound))
+            return;
+
+        ma_sound_uninit(&eventSound);
+        eventSoundInitialized = false;
+    }
+
+    bool playFootsteps = false;
+
+    if (footstepsAvailable && distantNoiseAvailable)
+    {
+        playFootsteps =
+            randomInterval(0.0f, 1.0f) < 0.65f;
+    }
+    else
+    {
+        playFootsteps = footstepsAvailable;
+    }
+
+    const std::string &selectedPath =
+        playFootsteps ? footstepsPath : distantNoisePath;
+
+    ma_result result = ma_sound_init_from_file(
+        &engine,
+        selectedPath.c_str(),
+        0,
+        nullptr,
+        nullptr,
+        &eventSound);
+
+    if (result != MA_SUCCESS)
+    {
+        std::cerr
+            << "[AUDIO WARNING] Could not load event: "
+            << selectedPath
+            << std::endl;
+
+        return;
+    }
+
+    eventSoundInitialized = true;
+
+    // Enable 3D positioning for this horror sound.
+    ma_sound_set_spatialization_enabled(
+        &eventSound,
+        MA_TRUE);
+
+    // Choose a random direction and distance around the player.
+    const float angle =
+        randomInterval(0.0f, 6.2831853f);
+
+    // Stage 4.6 - Vary the distance of distant horror sounds.
+    const float distance =
+        randomInterval(5.0f, 17.0f);
+
+    const float sourceX =
+        listenerPositionX + std::cos(angle) * distance;
+
+    const float sourceY =
+        listenerPositionY;
+
+    const float sourceZ =
+        listenerPositionZ + std::sin(angle) * distance;
+
+    // Place the sound in the 3D world.
+    ma_sound_set_position(
+        &eventSound,
+        sourceX,
+        sourceY,
+        sourceZ);
+
+    // Stage 4.6 - Randomize the intensity of distant horror sounds.
+    const float eventVolume =
+        randomInterval(0.45f, 0.85f);
+
+    // ========================================================
+    // STAGE 4.7 - APPLY MAZE WALL AUDIO OCCLUSION
+    // ========================================================
+
+    const int obstructingWalls = countWallsBetween(
+        maze,
+        listenerPositionX,
+        listenerPositionZ,
+        sourceX,
+        sourceZ);
+
+    // Each wall reduces the sound's volume.
+    const float wallAttenuation =
+        std::pow(0.55f, static_cast<float>(obstructingWalls));
+
+    // Combine randomized intensity and wall attenuation.
+    const float finalEventVolume =
+        sfxVolume *
+        eventVolume *
+        wallAttenuation;
+
+    ma_sound_set_volume(
+        &eventSound,
+        finalEventVolume);
+
+    std::cout
+        << "[AUDIO OCCLUSION] Walls: "
+        << obstructingWalls
+        << " | Attenuation: "
+        << wallAttenuation
+        << std::endl;
+
+    ma_sound_start(&eventSound);
+
+    std::cout
+        << "[AUDIO EVENT] "
+        << (playFootsteps ? "Distant footsteps" : "Distant noise")
+        << " at 3D position: "
+        << sourceX << ", "
+        << sourceY << ", "
+        << sourceZ
+        << std::endl;
+}
+
+void AudioManager::setMasterVolume(float volume)
+{
+    if (!engineInitialized)
+        return;
+
+    ma_engine_set_volume(
+        &engine,
+        std::clamp(volume, 0.0f, 1.0f));
+}
+
+void AudioManager::setAmbienceVolume(float volume)
+{
+    ambienceVolume = std::clamp(volume, 0.0f, 1.0f);
+
+    if (roomHumInitialized)
+    {
+        ma_sound_set_volume(
+            &roomHum,
+            ambienceVolume);
+    }
+
+    if (fluorescentBuzzInitialized)
+    {
+        ma_sound_set_volume(
+            &fluorescentBuzz,
+            ambienceVolume * 0.65f);
+    }
+}
+
+void AudioManager::setSFXVolume(float volume)
+{
+    sfxVolume = std::clamp(volume, 0.0f, 1.0f);
+
+    // Reserved for individual sound effects.
+    // Master volume remains independently adjustable.
+}
+
+void AudioManager::shutdown()
+{
+    if (!engineInitialized)
+        return;
+
+    if (roomHumInitialized)
+    {
+        ma_sound_uninit(&roomHum);
+        roomHumInitialized = false;
+    }
+
+    if (fluorescentBuzzInitialized)
+    {
+        ma_sound_uninit(&fluorescentBuzz);
+        fluorescentBuzzInitialized = false;
+    }
+
+    if (eventSoundInitialized)
+    {
+        ma_sound_uninit(&eventSound);
+        eventSoundInitialized = false;
+    }
+
+    // Stage 4.3 - Clean up player footsteps.
+    if (playerFootstepInitialized)
+    {
+        ma_sound_uninit(&playerFootstepSound);
+        playerFootstepInitialized = false;
+    }
+
+    // Stage 4.4 - Clean up player breathing.
+    if (playerBreathingInitialized)
+    {
+        ma_sound_uninit(&playerBreathingSound);
+        playerBreathingInitialized = false;
+    }
+
+    ma_engine_uninit(&engine);
+
+    engineInitialized = false;
+
+    std::cout << "[AUDIO] Audio system shut down.\n";
+}

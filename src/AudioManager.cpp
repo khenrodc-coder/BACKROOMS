@@ -58,8 +58,9 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     const std::string roomHumPath =
         ambienceDirectory + "room_hum.wav";
 
+    // Real fluorescent light recording from Pixabay.
     const std::string fluorescentPath =
-        ambienceDirectory + "fluorescent_buzz.wav";
+        ambienceDirectory + "fluorescent_buzz_pixabay.mp3";
 
     footstepsPath =
         sfxDirectory + "distant_footsteps.wav";
@@ -67,9 +68,12 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     const std::string distantNoisePath =
         sfxDirectory + "distant_noise.wav";
 
-    // Stage 4.4 - Separate player breathing sound.
-    const std::string playerBreathingPath =
-        sfxDirectory + "player_breathing.wav";
+    // Stage 4.4 - Separate normal and fast player breathing.
+    const std::string playerBreathingNormalPath =
+        sfxDirectory + "player_breathing_normal.mp3";
+
+    const std::string playerBreathingFastPath =
+        sfxDirectory + "player_breathing_fast.mp3";
 
     // Separate sound used for the player's own footsteps.
     const std::string playerFootstepPath =
@@ -148,55 +152,75 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     // STAGE 4.4 - LOAD PLAYER BREATHING
     // ============================================================
 
-    if (std::filesystem::exists(playerBreathingPath))
+    // ============================================================
+    // STAGE 4.4 - LOAD NORMAL AND FAST PLAYER BREATHING
+    // ============================================================
+
+    auto loadBreathingSound = [&](const std::string &path,
+                                  ma_sound &sound,
+                                  bool &initialized)
     {
+        if (!std::filesystem::exists(path))
+        {
+            std::cerr
+                << "[AUDIO WARNING] Missing breathing sound: "
+                << path
+                << std::endl;
+
+            return;
+        }
+
         ma_result breathingResult = ma_sound_init_from_file(
             &engine,
-            playerBreathingPath.c_str(),
+            path.c_str(),
             0,
             nullptr,
             nullptr,
-            &playerBreathingSound);
+            &sound);
 
         if (breathingResult == MA_SUCCESS)
         {
-            playerBreathingInitialized = true;
+            initialized = true;
 
-            // Breathing is heard internally, not as a world sound.
             ma_sound_set_spatialization_enabled(
-                &playerBreathingSound,
+                &sound,
                 MA_FALSE);
 
-            // Keep the breathing sound running as a loop.
             ma_sound_set_looping(
-                &playerBreathingSound,
+                &sound,
                 MA_TRUE);
 
-            // Start silently. The update function will control volume.
             ma_sound_set_volume(
-                &playerBreathingSound,
+                &sound,
                 0.0f);
 
-            ma_sound_start(&playerBreathingSound);
+            ma_sound_start(&sound);
 
             std::cout
-                << "[AUDIO] Player breathing loaded successfully.\n";
+                << "[AUDIO] Breathing loaded: "
+                << path
+                << std::endl;
         }
         else
         {
             std::cerr
-                << "[AUDIO WARNING] Could not load player breathing: "
+                << "[AUDIO WARNING] Could not load breathing: "
+                << path
+                << " - "
                 << ma_result_description(breathingResult)
                 << std::endl;
         }
-    }
-    else
-    {
-        std::cerr
-            << "[AUDIO WARNING] Missing player breathing sound: "
-            << playerBreathingPath
-            << std::endl;
-    }
+    };
+
+    loadBreathingSound(
+        playerBreathingNormalPath,
+        playerBreathingNormalSound,
+        playerBreathingNormalInitialized);
+
+    loadBreathingSound(
+        playerBreathingFastPath,
+        playerBreathingFastSound,
+        playerBreathingFastInitialized);
 
     // Load the player's footstep sound once.
     if (std::filesystem::exists(playerFootstepPath))
@@ -314,14 +338,22 @@ void AudioManager::updatePlayerFootsteps(
 // STAGE 4.4 - STAMINA-BASED PLAYER BREATHING
 // ============================================================
 
+// ============================================================
+// STAGE 4.4 - DUAL STAMINA-BASED PLAYER BREATHING
+// ============================================================
+
 void AudioManager::updatePlayerBreathing(
     float deltaTime,
     bool isMoving,
     bool isSprinting,
     float staminaRatio)
 {
-    if (!engineInitialized || !playerBreathingInitialized)
+    if (!engineInitialized ||
+        (!playerBreathingNormalInitialized &&
+         !playerBreathingFastInitialized))
+    {
         return;
+    }
 
     // Keep stamina within the valid 0.0 to 1.0 range.
     staminaRatio = std::clamp(
@@ -350,7 +382,7 @@ void AudioManager::updatePlayerBreathing(
 
     targetBreathingVolume = targetIntensity;
 
-    // Smoothly transition instead of changing volume instantly.
+    // Smoothly adjust overall breathing volume.
     const float smoothingSpeed =
         targetBreathingVolume > currentBreathingVolume
             ? 2.5f
@@ -360,11 +392,47 @@ void AudioManager::updatePlayerBreathing(
         (targetBreathingVolume - currentBreathingVolume) *
         (std::min)(1.0f, deltaTime * smoothingSpeed);
 
-    // Respect the existing SFX volume setting.
-    ma_sound_set_volume(
-        &playerBreathingSound,
-        currentBreathingVolume * sfxVolume);
+    // Sprinting or low stamina increases fast breathing.
+    targetFastBreathingBlend = isSprinting
+                                   ? 1.0f
+                                   : std::clamp(
+                                         (0.40f - staminaRatio) / 0.30f,
+                                         0.0f,
+                                         1.0f);
+
+    // Smoothly crossfade between normal and fast breathing.
+    currentFastBreathingBlend +=
+        (targetFastBreathingBlend - currentFastBreathingBlend) *
+        (std::min)(1.0f, deltaTime * 2.0f);
+
+    const float breathingVolume =
+        currentBreathingVolume * sfxVolume;
+
+    if (playerBreathingNormalInitialized &&
+        playerBreathingFastInitialized)
+    {
+        ma_sound_set_volume(
+            &playerBreathingNormalSound,
+            breathingVolume * (1.0f - currentFastBreathingBlend));
+
+        ma_sound_set_volume(
+            &playerBreathingFastSound,
+            breathingVolume * currentFastBreathingBlend);
+    }
+    else if (playerBreathingNormalInitialized)
+    {
+        ma_sound_set_volume(
+            &playerBreathingNormalSound,
+            breathingVolume);
+    }
+    else if (playerBreathingFastInitialized)
+    {
+        ma_sound_set_volume(
+            &playerBreathingFastSound,
+            breathingVolume);
+    }
 }
+
 // ============================================================
 // STAGE 4.5 - DYNAMIC ENVIRONMENTAL AMBIENCE
 // ============================================================
@@ -422,7 +490,7 @@ void AudioManager::updateEnvironmentalAmbience(
     }
 }
 
-void AudioManager::update(float deltaTime)
+void AudioManager::update(float deltaTime, const Maze &maze)
 {
     if (!engineInitialized)
         return;
@@ -437,7 +505,7 @@ void AudioManager::update(float deltaTime)
         nextEventTime =
             randomInterval(14.0f, 42.0f);
 
-        playRandomHorrorEvent();
+        playRandomHorrorEvent(maze);
     }
 }
 
@@ -481,9 +549,65 @@ void AudioManager::setListenerDirection(
         y,
         z);
 }
+// ============================================================
+// STAGE 4.7 - COUNT WALLS BETWEEN PLAYER AND SOUND
+// ============================================================
 
-void AudioManager::playRandomHorrorEvent()
+static int countWallsBetween(
+    const Maze &maze,
+    float startX,
+    float startZ,
+    float endX,
+    float endZ)
 {
+    int startCol = maze.worldToCol(startX);
+    int startRow = maze.worldToRow(startZ);
+
+    int endCol = maze.worldToCol(endX);
+    int endRow = maze.worldToRow(endZ);
+
+    int deltaCol = std::abs(endCol - startCol);
+    int deltaRow = std::abs(endRow - startRow);
+
+    int stepCol = startCol < endCol ? 1 : -1;
+    int stepRow = startRow < endRow ? 1 : -1;
+
+    int error = deltaCol - deltaRow;
+    int wallCount = 0;
+
+    int currentCol = startCol;
+    int currentRow = startRow;
+
+    while (currentCol != endCol || currentRow != endRow)
+    {
+        int doubledError = 2 * error;
+
+        if (doubledError > -deltaRow)
+        {
+            error -= deltaRow;
+            currentCol += stepCol;
+        }
+
+        if (doubledError < deltaCol)
+        {
+            error += deltaCol;
+            currentRow += stepRow;
+        }
+
+        // Do not count the sound source's own cell.
+        if (currentCol == endCol && currentRow == endRow)
+            break;
+
+        if (!maze.isWalkable(currentRow, currentCol))
+            ++wallCount;
+    }
+
+    return wallCount;
+}
+
+void AudioManager::playRandomHorrorEvent(const Maze &maze)
+{
+
     if (!engineInitialized)
         return;
 
@@ -568,9 +692,37 @@ void AudioManager::playRandomHorrorEvent()
     const float eventVolume =
         randomInterval(0.45f, 0.85f);
 
+    // ========================================================
+    // STAGE 4.7 - APPLY MAZE WALL AUDIO OCCLUSION
+    // ========================================================
+
+    const int obstructingWalls = countWallsBetween(
+        maze,
+        listenerPositionX,
+        listenerPositionZ,
+        sourceX,
+        sourceZ);
+
+    // Each wall reduces the sound's volume.
+    const float wallAttenuation =
+        std::pow(0.55f, static_cast<float>(obstructingWalls));
+
+    // Combine randomized intensity and wall attenuation.
+    const float finalEventVolume =
+        sfxVolume *
+        eventVolume *
+        wallAttenuation;
+
     ma_sound_set_volume(
         &eventSound,
-        sfxVolume * eventVolume);
+        finalEventVolume);
+
+    std::cout
+        << "[AUDIO OCCLUSION] Walls: "
+        << obstructingWalls
+        << " | Attenuation: "
+        << wallAttenuation
+        << std::endl;
 
     ma_sound_start(&eventSound);
 
@@ -651,11 +803,18 @@ void AudioManager::shutdown()
         playerFootstepInitialized = false;
     }
 
-    // Stage 4.4 - Clean up player breathing.
-    if (playerBreathingInitialized)
+    // Stage 4.4 - Clean up normal player breathing.
+    if (playerBreathingNormalInitialized)
     {
-        ma_sound_uninit(&playerBreathingSound);
-        playerBreathingInitialized = false;
+        ma_sound_uninit(&playerBreathingNormalSound);
+        playerBreathingNormalInitialized = false;
+    }
+
+    // Stage 4.4 - Clean up fast player breathing.
+    if (playerBreathingFastInitialized)
+    {
+        ma_sound_uninit(&playerBreathingFastSound);
+        playerBreathingFastInitialized = false;
     }
 
     ma_engine_uninit(&engine);

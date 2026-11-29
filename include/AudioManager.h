@@ -4,6 +4,7 @@
 #include <random>
 
 #include "miniaudio.h"
+#include "Maze.h"
 
 class AudioManager
 {
@@ -13,7 +14,8 @@ public:
 
     bool initialize(const std::string &audioDirectory);
 
-    void update(float deltaTime);
+    // Stage 4.7 - Update audio with maze wall awareness.
+    void update(float deltaTime, const Maze &maze);
 
     // Stage 4.5 - Dynamic environmental ambience.
     void updateEnvironmentalAmbience(
@@ -56,15 +58,17 @@ private:
     ma_sound eventSound;
     ma_sound playerFootstepSound;
 
-    // Stage 4.4 - Continuous player breathing.
-    ma_sound playerBreathingSound;
+    // Stage 4.4 - Dual player breathing sounds.
+    ma_sound playerBreathingNormalSound;
+    ma_sound playerBreathingFastSound;
 
     bool engineInitialized = false;
     bool roomHumInitialized = false;
     bool fluorescentBuzzInitialized = false;
     bool eventSoundInitialized = false;
     bool playerFootstepInitialized = false;
-    bool playerBreathingInitialized = false;
+    bool playerBreathingNormalInitialized = false;
+    bool playerBreathingFastInitialized = false;
 
     bool footstepsAvailable = false;
     bool distantNoiseAvailable = false;
@@ -89,12 +93,16 @@ private:
     float footstepTimer = 0.0f;
     float walkingFootstepInterval = 0.48f;
     float sprintingFootstepInterval = 0.32f;
-    // Stage 4.4 - Dynamic breathing intensity.
+    // Dual breathing volume and smooth transition.
     float currentBreathingVolume = 0.0f;
     float targetBreathingVolume = 0.0f;
+
+    float currentFastBreathingBlend = 0.0f;
+    float targetFastBreathingBlend = 0.0f;
 
     std::mt19937 randomGenerator;
 
     float randomInterval(float minimum, float maximum);
-    void playRandomHorrorEvent();
+    // Stage 4.7 - Generate horror events with wall occlusion.
+    void playRandomHorrorEvent(const Maze &maze);
 };
