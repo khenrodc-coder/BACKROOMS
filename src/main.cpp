@@ -3387,7 +3387,12 @@ int main()
                 damageFlashTimer = std::max(
                     0.0f, damageFlashTimer - deltaTime);
 
-                if (backroomsEntity.update(maze, cameraPosition, deltaTime))
+                if (backroomsEntity.update(
+                        maze,
+                        cameraPosition,
+                        deltaTime,
+                        playerIsMoving,
+                        playerIsSprinting))
                 {
                     playerHealth = std::max(0.0f, playerHealth - 20.0f);
                     damageFlashTimer = DAMAGE_FLASH_DURATION;

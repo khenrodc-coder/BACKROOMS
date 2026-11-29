@@ -11,8 +11,14 @@ namespace
     constexpr float DETECTION_DISTANCE = 12.0f;
     constexpr float LOSE_DISTANCE = 19.0f;
     constexpr float ATTACK_DISTANCE = 1.45f;
+
+    constexpr float STALK_CHASE_DISTANCE = 7.5f;
+
     constexpr float PATROL_SPEED = 1.65f;
+    constexpr float INVESTIGATE_SPEED = 2.35f;
+    constexpr float STALK_SPEED = 1.35f;
     constexpr float CHASE_SPEED = 3.25f;
+
     constexpr float ATTACK_INTERVAL = 1.35f;
 
     const int DIRECTIONS[4][2] =
@@ -21,6 +27,61 @@ namespace
             {1, 0},
             {0, -1},
             {0, 1}};
+
+    // ============================================================
+    // STAGE 5.2 - COUNT WALLS BETWEEN ENEMY AND PLAYER
+    // ============================================================
+
+    int countWallsBetween(
+        const Maze &maze,
+        int startRow,
+        int startCol,
+        int targetRow,
+        int targetCol)
+    {
+        int walls = 0;
+
+        int deltaRow = std::abs(targetRow - startRow);
+        int deltaCol = std::abs(targetCol - startCol);
+
+        int stepRow = startRow < targetRow ? 1 : -1;
+        int stepCol = startCol < targetCol ? 1 : -1;
+
+        int error = deltaCol - deltaRow;
+
+        int currentRow = startRow;
+        int currentCol = startCol;
+
+        while (currentRow != targetRow ||
+               currentCol != targetCol)
+        {
+            int doubledError = 2 * error;
+
+            if (doubledError > -deltaRow)
+            {
+                error -= deltaRow;
+                currentCol += stepCol;
+            }
+
+            if (doubledError < deltaCol)
+            {
+                error += deltaCol;
+                currentRow += stepRow;
+            }
+
+            // Do not count the player's destination cell.
+            if (currentRow == targetRow &&
+                currentCol == targetCol)
+            {
+                break;
+            }
+
+            if (!maze.isWalkable(currentRow, currentCol))
+                ++walls;
+        }
+
+        return walls;
+    }
 }
 
 bool BackroomsEntity::initialize(
@@ -41,6 +102,17 @@ bool BackroomsEntity::initialize(
     pathIndex = 0;
     pathRefreshTimer = 0.0f;
     attackCooldown = 0.0f;
+
+    investigatePosition = glm::vec3(0.0f);
+    lastKnownPlayerPosition = playerPosition;
+    searchPosition = glm::vec3(0.0f);
+    stalkPosition = glm::vec3(0.0f);
+
+    hearingRefreshTimer = 0.0f;
+    investigationTimeRemaining = 0.0f;
+    searchTimeRemaining = 0.0f;
+    stalkingDestinationTimer = 0.0f;
+
     state = State::Patrol;
     active = false;
 
@@ -91,6 +163,60 @@ bool BackroomsEntity::initialize(
     choosePatrolDestination(maze);
 
     return true;
+}
+
+// ============================================================
+// STAGE 5.1 - WALL-AWARE ENEMY VISION
+// ============================================================
+
+bool BackroomsEntity::hasLineOfSight(
+    const Maze &maze,
+    const glm::vec3 &targetPosition) const
+{
+    int startRow = maze.worldToRow(position.z);
+    int startCol = maze.worldToCol(position.x);
+
+    int targetRow = maze.worldToRow(targetPosition.z);
+    int targetCol = maze.worldToCol(targetPosition.x);
+
+    int deltaRow = std::abs(targetRow - startRow);
+    int deltaCol = std::abs(targetCol - startCol);
+
+    int stepRow = startRow < targetRow ? 1 : -1;
+    int stepCol = startCol < targetCol ? 1 : -1;
+
+    int error = deltaCol - deltaRow;
+
+    int currentRow = startRow;
+    int currentCol = startCol;
+
+    while (true)
+    {
+        // The player's destination cell does not block visibility.
+        if (currentRow == targetRow &&
+            currentCol == targetCol)
+        {
+            return true;
+        }
+
+        // Any wall between the enemy and player blocks vision.
+        if (!maze.isWalkable(currentRow, currentCol))
+            return false;
+
+        int doubledError = 2 * error;
+
+        if (doubledError > -deltaRow)
+        {
+            error -= deltaRow;
+            currentCol += stepCol;
+        }
+
+        if (doubledError < deltaCol)
+        {
+            error += deltaCol;
+            currentRow += stepRow;
+        }
+    }
 }
 
 bool BackroomsEntity::findPath(
@@ -210,6 +336,158 @@ bool BackroomsEntity::choosePatrolDestination(const Maze &maze)
     return false;
 }
 
+// ============================================================
+// STAGE 5.3 - CHOOSE A NEARBY SEARCH DESTINATION
+// ============================================================
+
+bool BackroomsEntity::chooseSearchDestination(const Maze &maze)
+{
+    const int startRow = maze.worldToRow(position.z);
+    const int startCol = maze.worldToCol(position.x);
+
+    const int centerRow =
+        maze.worldToRow(lastKnownPlayerPosition.z);
+
+    const int centerCol =
+        maze.worldToCol(lastKnownPlayerPosition.x);
+
+    std::vector<std::pair<int, int>> candidates;
+
+    // Find walkable cells around the player's last known position.
+    for (int row = 1; row < maze.getHeight() - 1; ++row)
+    {
+        for (int col = 1; col < maze.getWidth() - 1; ++col)
+        {
+            if (!maze.isWalkable(row, col))
+                continue;
+
+            const int distance =
+                std::abs(row - centerRow) +
+                std::abs(col - centerCol);
+
+            if (distance >= 2 && distance <= 5)
+                candidates.push_back({row, col});
+        }
+    }
+
+    if (candidates.empty())
+        return false;
+
+    std::shuffle(
+        candidates.begin(),
+        candidates.end(),
+        randomGenerator);
+
+    // Select a reachable search location.
+    for (const auto &target : candidates)
+    {
+        std::vector<std::pair<int, int>> newPath;
+
+        if (findPath(
+                maze,
+                startRow,
+                startCol,
+                target.first,
+                target.second,
+                newPath) &&
+            newPath.size() > 1)
+        {
+            const auto world = maze.cellToWorld(
+                target.first,
+                target.second);
+
+            searchPosition = glm::vec3(
+                world.first,
+                0.0f,
+                world.second);
+
+            path = std::move(newPath);
+            pathIndex = 1;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+// ============================================================
+// STAGE 5.4 - CHOOSE A STALKING DESTINATION
+// ============================================================
+
+bool BackroomsEntity::chooseStalkingDestination(
+    const Maze &maze,
+    const glm::vec3 &playerPosition)
+{
+    const int startRow = maze.worldToRow(position.z);
+    const int startCol = maze.worldToCol(position.x);
+
+    const int playerRow =
+        maze.worldToRow(playerPosition.z);
+
+    const int playerCol =
+        maze.worldToCol(playerPosition.x);
+
+    std::vector<std::pair<int, int>> candidates;
+
+    // Find locations around the player, maintaining distance.
+    for (int row = 1; row < maze.getHeight() - 1; ++row)
+    {
+        for (int col = 1; col < maze.getWidth() - 1; ++col)
+        {
+            if (!maze.isWalkable(row, col))
+                continue;
+
+            const int distance =
+                std::abs(row - playerRow) +
+                std::abs(col - playerCol);
+
+            if (distance >= 3 && distance <= 5)
+            {
+                candidates.push_back({row, col});
+            }
+        }
+    }
+
+    if (candidates.empty())
+        return false;
+
+    std::shuffle(
+        candidates.begin(),
+        candidates.end(),
+        randomGenerator);
+
+    // Choose a reachable location near the player.
+    for (const auto &target : candidates)
+    {
+        std::vector<std::pair<int, int>> newPath;
+
+        if (findPath(
+                maze,
+                startRow,
+                startCol,
+                target.first,
+                target.second,
+                newPath) &&
+            newPath.size() > 1)
+        {
+            const auto world = maze.cellToWorld(
+                target.first,
+                target.second);
+
+            stalkPosition = glm::vec3(
+                world.first,
+                0.0f,
+                world.second);
+
+            path = std::move(newPath);
+            pathIndex = 1;
+
+            return true;
+        }
+    }
+
+    return false;
+}
 void BackroomsEntity::refreshPath(
     const Maze &maze,
     const glm::vec3 &playerPosition)
@@ -217,36 +495,63 @@ void BackroomsEntity::refreshPath(
     const int startRow = maze.worldToRow(position.z);
     const int startCol = maze.worldToCol(position.x);
 
+    int targetRow;
+    int targetCol;
+
     if (state == State::Chase)
     {
-        const int targetRow = maze.worldToRow(playerPosition.z);
-        const int targetCol = maze.worldToCol(playerPosition.x);
-
-        std::vector<std::pair<int, int>> newPath;
-
-        if (findPath(maze, startRow, startCol,
-                     targetRow, targetCol, newPath))
-        {
-            path = std::move(newPath);
-            pathIndex = path.size() > 1 ? 1 : path.size();
-        }
-        else
-        {
-            path.clear();
-            pathIndex = 0;
-        }
+        targetRow = maze.worldToRow(playerPosition.z);
+        targetCol = maze.worldToCol(playerPosition.x);
+    }
+    else if (state == State::Investigate)
+    {
+        targetRow = maze.worldToRow(investigatePosition.z);
+        targetCol = maze.worldToCol(investigatePosition.x);
+    }
+    else if (state == State::Search)
+    {
+        targetRow = maze.worldToRow(searchPosition.z);
+        targetCol = maze.worldToCol(searchPosition.x);
+    }
+    else if (state == State::Stalk)
+    {
+        targetRow = maze.worldToRow(stalkPosition.z);
+        targetCol = maze.worldToCol(stalkPosition.x);
     }
     else
     {
         if (path.empty() || pathIndex >= path.size())
             choosePatrolDestination(maze);
+
+        return;
+    }
+
+    std::vector<std::pair<int, int>> newPath;
+
+    if (findPath(
+            maze,
+            startRow,
+            startCol,
+            targetRow,
+            targetCol,
+            newPath))
+    {
+        path = std::move(newPath);
+        pathIndex = path.size() > 1 ? 1 : path.size();
+    }
+    else
+    {
+        path.clear();
+        pathIndex = 0;
     }
 }
 
 bool BackroomsEntity::update(
     const Maze &maze,
     const glm::vec3 &playerPosition,
-    float deltaTime)
+    float deltaTime,
+    bool playerIsMoving,
+    bool playerIsSprinting)
 {
     if (!active)
         return false;
@@ -259,22 +564,228 @@ bool BackroomsEntity::update(
         playerPosition.z - position.z);
 
     const float distanceToPlayer = glm::length(toPlayer);
+    bool heardPlayerThisFrame = false;
+    // ============================================================
+    // STAGE 5.2 - PLAYER SOUND DETECTION
+    // ============================================================
 
-    if (state == State::Patrol &&
-        distanceToPlayer <= DETECTION_DISTANCE)
+    if (playerIsMoving &&
+        state != State::Chase &&
+        state != State::Stalk)
     {
-        state = State::Chase;
-        path.clear();
-        pathIndex = 0;
-        pathRefreshTimer = 1.0f;
+        const float hearingRange = playerIsSprinting
+                                       ? 15.0f
+                                       : 7.0f;
+
+        const int enemyRow = maze.worldToRow(position.z);
+        const int enemyCol = maze.worldToCol(position.x);
+
+        const int playerRow = maze.worldToRow(playerPosition.z);
+        const int playerCol = maze.worldToCol(playerPosition.x);
+
+        const int wallsBetween = countWallsBetween(
+            maze,
+            enemyRow,
+            enemyCol,
+            playerRow,
+            playerCol);
+
+        // Each wall reduces the sound reaching the enemy.
+        const float soundAttenuation = std::pow(
+            0.65f,
+            static_cast<float>(wallsBetween));
+
+        const float effectiveHearingRange =
+            hearingRange * soundAttenuation;
+
+        if (distanceToPlayer <= effectiveHearingRange)
+        {
+            heardPlayerThisFrame = true;
+            investigationTimeRemaining = 6.0f;
+
+            investigatePosition = playerPosition;
+
+            if (state == State::Patrol)
+            {
+                state = State::Investigate;
+                path.clear();
+                pathIndex = 0;
+                pathRefreshTimer = 0.0f;
+            }
+            else if (state == State::Investigate)
+            {
+                // Refresh the location while the player keeps moving.
+                hearingRefreshTimer += deltaTime;
+
+                if (hearingRefreshTimer >= 0.35f)
+                {
+                    hearingRefreshTimer = 0.0f;
+                    pathRefreshTimer = 0.0f;
+                }
+            }
+
+            else if (state == State::Search)
+            {
+                // The enemy hears the player again during its search.
+                state = State::Investigate;
+
+                path.clear();
+                pathIndex = 0;
+                pathRefreshTimer = 0.0f;
+
+                hearingRefreshTimer = 0.0f;
+            }
+        }
     }
-    else if (state == State::Chase &&
-             distanceToPlayer >= LOSE_DISTANCE)
+
+    // ============================================================
+    // STAGE 5.3 / 5.4 - VISION, MEMORY AND HUNTING STATES
+    // ============================================================
+
+    const bool playerVisible =
+        hasLineOfSight(maze, playerPosition);
+
+    // Remember the player's last visible position.
+    if (playerVisible && distanceToPlayer <= LOSE_DISTANCE)
     {
-        state = State::Patrol;
-        path.clear();
-        pathIndex = 0;
-        choosePatrolDestination(maze);
+        lastKnownPlayerPosition = playerPosition;
+    }
+
+    // The enemy is already chasing.
+    if (state == State::Chase)
+    {
+        if (!playerVisible || distanceToPlayer >= LOSE_DISTANCE)
+        {
+            state = State::Search;
+            searchTimeRemaining = 8.0f;
+
+            searchPosition = lastKnownPlayerPosition;
+
+            path.clear();
+            pathIndex = 0;
+            pathRefreshTimer = 0.0f;
+
+            chooseSearchDestination(maze);
+        }
+    }
+    // The enemy loses sight while stalking.
+    else if (state == State::Stalk)
+    {
+        if (!playerVisible || distanceToPlayer >= LOSE_DISTANCE)
+        {
+            state = State::Search;
+            searchTimeRemaining = 8.0f;
+
+            searchPosition = lastKnownPlayerPosition;
+
+            path.clear();
+            pathIndex = 0;
+            pathRefreshTimer = 0.0f;
+
+            stalkingDestinationTimer = 0.0f;
+
+            chooseSearchDestination(maze);
+        }
+        else if (distanceToPlayer <= STALK_CHASE_DISTANCE)
+        {
+            state = State::Chase;
+
+            path.clear();
+            pathIndex = 0;
+            pathRefreshTimer = 0.0f;
+        }
+    }
+    // Detect or reacquire the player.
+    else if (playerVisible &&
+             distanceToPlayer <= DETECTION_DISTANCE)
+    {
+        if (distanceToPlayer <= STALK_CHASE_DISTANCE)
+        {
+            state = State::Chase;
+
+            path.clear();
+            pathIndex = 0;
+            pathRefreshTimer = 0.0f;
+        }
+        else
+        {
+            state = State::Stalk;
+
+            path.clear();
+            pathIndex = 0;
+            pathRefreshTimer = 0.0f;
+
+            stalkingDestinationTimer = 0.0f;
+
+            chooseStalkingDestination(maze, playerPosition);
+        }
+    }
+
+    // Return to patrol after losing the sound for six seconds.
+    if (state == State::Investigate)
+    {
+        if (!heardPlayerThisFrame)
+        {
+            investigationTimeRemaining -= deltaTime;
+        }
+
+        if (investigationTimeRemaining <= 0.0f)
+        {
+            state = State::Patrol;
+            path.clear();
+            pathIndex = 0;
+            pathRefreshTimer = 0.0f;
+            choosePatrolDestination(maze);
+        }
+    }
+
+    // ============================================================
+    // STAGE 5.3 - SEARCH TIMEOUT
+    // ============================================================
+
+    if (state == State::Search)
+    {
+        searchTimeRemaining -= deltaTime;
+
+        if (searchTimeRemaining <= 0.0f)
+        {
+            state = State::Patrol;
+
+            searchTimeRemaining = 0.0f;
+            path.clear();
+            pathIndex = 0;
+            pathRefreshTimer = 0.0f;
+
+            choosePatrolDestination(maze);
+        }
+    }
+
+    // ============================================================
+    // STAGE 5.4 - UNPREDICTABLE STALKING DESTINATIONS
+    // ============================================================
+
+    if (state == State::Stalk)
+    {
+        stalkingDestinationTimer -= deltaTime;
+
+        if (stalkingDestinationTimer <= 0.0f)
+        {
+            std::uniform_real_distribution<float> delay(
+                1.8f, 3.5f);
+
+            stalkingDestinationTimer = delay(randomGenerator);
+
+            if (!chooseStalkingDestination(maze, playerPosition))
+            {
+                // If no reachable stalking location exists,
+                // switch to a direct chase.
+                state = State::Chase;
+
+                path.clear();
+                pathIndex = 0;
+                pathRefreshTimer = 0.0f;
+            }
+        }
     }
 
     if (state == State::Chase &&
@@ -297,13 +808,43 @@ bool BackroomsEntity::update(
     if (pathRefreshTimer <= 0.0f)
     {
         refreshPath(maze, playerPosition);
-        pathRefreshTimer = state == State::Chase ? 0.35f : 1.0f;
+
+        if (state == State::Chase)
+            pathRefreshTimer = 0.35f;
+        else if (state == State::Stalk)
+            pathRefreshTimer = 0.75f;
+        else
+            pathRefreshTimer = 1.0f;
     }
 
     if (pathIndex >= path.size())
     {
-        if (state == State::Patrol)
+        if (state == State::Investigate)
+        {
+            // The enemy reached the sound location.
+            state = State::Patrol;
+            investigationTimeRemaining = 0.0f;
+            hearingRefreshTimer = 0.0f;
+            path.clear();
+            pathIndex = 0;
             choosePatrolDestination(maze);
+        }
+        else if (state == State::Stalk)
+        {
+            // Select another stalking position.
+            if (!chooseStalkingDestination(maze, playerPosition))
+            {
+                state = State::Chase;
+
+                path.clear();
+                pathIndex = 0;
+                pathRefreshTimer = 0.0f;
+            }
+        }
+        else if (state == State::Patrol)
+        {
+            choosePatrolDestination(maze);
+        }
 
         return false;
     }
@@ -336,7 +877,14 @@ bool BackroomsEntity::update(
         direction.x, 0.0f, direction.y));
 
     const float speed =
-        state == State::Chase ? CHASE_SPEED : PATROL_SPEED;
+        state == State::Chase
+            ? CHASE_SPEED
+            : (state == State::Stalk
+                   ? STALK_SPEED
+                   : ((state == State::Investigate ||
+                       state == State::Search)
+                          ? INVESTIGATE_SPEED
+                          : PATROL_SPEED));
 
     const float step = std::min(remaining, speed * deltaTime);
 
