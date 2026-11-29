@@ -64,8 +64,16 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     footstepsPath =
         sfxDirectory + "distant_footsteps.wav";
 
-    distantNoisePath =
+    const std::string distantNoisePath =
         sfxDirectory + "distant_noise.wav";
+
+    // Stage 4.4 - Separate player breathing sound.
+    const std::string playerBreathingPath =
+        sfxDirectory + "player_breathing.wav";
+
+    // Separate sound used for the player's own footsteps.
+    const std::string playerFootstepPath =
+        sfxDirectory + "player_footstep.wav";
 
     // Check optional audio assets.
     auto loadLoop = [&](const std::string &path,
@@ -136,6 +144,102 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     distantNoiseAvailable =
         std::filesystem::exists(distantNoisePath);
 
+    // ============================================================
+    // STAGE 4.4 - LOAD PLAYER BREATHING
+    // ============================================================
+
+    if (std::filesystem::exists(playerBreathingPath))
+    {
+        ma_result breathingResult = ma_sound_init_from_file(
+            &engine,
+            playerBreathingPath.c_str(),
+            0,
+            nullptr,
+            nullptr,
+            &playerBreathingSound);
+
+        if (breathingResult == MA_SUCCESS)
+        {
+            playerBreathingInitialized = true;
+
+            // Breathing is heard internally, not as a world sound.
+            ma_sound_set_spatialization_enabled(
+                &playerBreathingSound,
+                MA_FALSE);
+
+            // Keep the breathing sound running as a loop.
+            ma_sound_set_looping(
+                &playerBreathingSound,
+                MA_TRUE);
+
+            // Start silently. The update function will control volume.
+            ma_sound_set_volume(
+                &playerBreathingSound,
+                0.0f);
+
+            ma_sound_start(&playerBreathingSound);
+
+            std::cout
+                << "[AUDIO] Player breathing loaded successfully.\n";
+        }
+        else
+        {
+            std::cerr
+                << "[AUDIO WARNING] Could not load player breathing: "
+                << ma_result_description(breathingResult)
+                << std::endl;
+        }
+    }
+    else
+    {
+        std::cerr
+            << "[AUDIO WARNING] Missing player breathing sound: "
+            << playerBreathingPath
+            << std::endl;
+    }
+
+    // Load the player's footstep sound once.
+    if (std::filesystem::exists(playerFootstepPath))
+    {
+        ma_result footstepResult = ma_sound_init_from_file(
+            &engine,
+            playerFootstepPath.c_str(),
+            0,
+            nullptr,
+            nullptr,
+            &playerFootstepSound);
+
+        if (footstepResult == MA_SUCCESS)
+        {
+            playerFootstepInitialized = true;
+
+            ma_sound_set_spatialization_enabled(
+                &playerFootstepSound,
+                MA_TRUE);
+
+            ma_sound_set_volume(
+                &playerFootstepSound,
+                sfxVolume * 0.75f);
+
+            std::cout
+                << "[AUDIO] Player footsteps loaded successfully.\n";
+        }
+        else
+        {
+            std::cerr
+                << "[AUDIO WARNING] Could not load player footsteps: "
+                << ma_result_description(footstepResult)
+                << std::endl;
+        }
+    }
+    else
+    {
+        std::cerr
+            << "[AUDIO WARNING] Missing player footstep sound: "
+            << playerFootstepPath
+            << std::endl;
+    }
+
     if (!footstepsAvailable)
     {
         std::cerr
@@ -156,6 +260,110 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     nextEventTime = randomInterval(18.0f, 35.0f);
 
     return true;
+}
+
+// ============================================================
+// STAGE 4.3 - PLAYER FOOTSTEP PLAYBACK
+// ============================================================
+
+void AudioManager::updatePlayerFootsteps(
+    float deltaTime,
+    bool isMoving,
+    bool isSprinting)
+{
+    if (!engineInitialized || !playerFootstepInitialized)
+        return;
+
+    // Do not generate footsteps when the player is standing still.
+    if (!isMoving)
+    {
+        footstepTimer = 0.0f;
+        return;
+    }
+
+    // Choose the interval based on player movement speed.
+    const float interval = isSprinting
+                               ? sprintingFootstepInterval
+                               : walkingFootstepInterval;
+
+    footstepTimer += deltaTime;
+
+    if (footstepTimer < interval)
+        return;
+
+    footstepTimer = 0.0f;
+
+    // Keep the sound source positioned at the player's feet.
+    ma_sound_set_position(
+        &playerFootstepSound,
+        listenerPositionX,
+        0.0f,
+        listenerPositionZ);
+
+    // Restart the short footstep sample.
+    ma_sound_stop(&playerFootstepSound);
+
+    ma_sound_seek_to_pcm_frame(
+        &playerFootstepSound,
+        0);
+
+    ma_sound_start(&playerFootstepSound);
+}
+
+// ============================================================
+// STAGE 4.4 - STAMINA-BASED PLAYER BREATHING
+// ============================================================
+
+void AudioManager::updatePlayerBreathing(
+    float deltaTime,
+    bool isMoving,
+    bool isSprinting,
+    float staminaRatio)
+{
+    if (!engineInitialized || !playerBreathingInitialized)
+        return;
+
+    // Keep stamina within the valid 0.0 to 1.0 range.
+    staminaRatio = std::clamp(
+        staminaRatio,
+        0.0f,
+        1.0f);
+
+    // Calculate breathing intensity.
+    float targetIntensity = 0.08f;
+
+    if (isMoving)
+        targetIntensity = 0.16f;
+
+    if (isSprinting)
+        targetIntensity = 0.38f;
+
+    // Exhaustion makes breathing heavier.
+    const float exhaustion = 1.0f - staminaRatio;
+
+    targetIntensity += exhaustion * 0.30f;
+
+    targetIntensity = std::clamp(
+        targetIntensity,
+        0.0f,
+        0.65f);
+
+    targetBreathingVolume = targetIntensity;
+
+    // Smoothly transition instead of changing volume instantly.
+    const float smoothingSpeed =
+        targetBreathingVolume > currentBreathingVolume
+            ? 2.5f
+            : 1.2f;
+
+    currentBreathingVolume +=
+        (targetBreathingVolume - currentBreathingVolume) *
+        (std::min)(1.0f, deltaTime * smoothingSpeed);
+
+    // Respect the existing SFX volume setting.
+    ma_sound_set_volume(
+        &playerBreathingSound,
+        currentBreathingVolume * sfxVolume);
 }
 
 void AudioManager::update(float deltaTime)
@@ -372,6 +580,20 @@ void AudioManager::shutdown()
     {
         ma_sound_uninit(&eventSound);
         eventSoundInitialized = false;
+    }
+
+    // Stage 4.3 - Clean up player footsteps.
+    if (playerFootstepInitialized)
+    {
+        ma_sound_uninit(&playerFootstepSound);
+        playerFootstepInitialized = false;
+    }
+
+    // Stage 4.4 - Clean up player breathing.
+    if (playerBreathingInitialized)
+    {
+        ma_sound_uninit(&playerBreathingSound);
+        playerBreathingInitialized = false;
     }
 
     ma_engine_uninit(&engine);

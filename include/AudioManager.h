@@ -15,6 +15,19 @@ public:
 
     void update(float deltaTime);
 
+    // Stage 4.3 - Player movement footsteps.
+    void updatePlayerFootsteps(
+        float deltaTime,
+        bool isMoving,
+        bool isSprinting);
+
+    // Stage 4.4 - Stamina-based breathing.
+    void updatePlayerBreathing(
+        float deltaTime,
+        bool isMoving,
+        bool isSprinting,
+        float staminaRatio);
+
     // Stage 4.1 - 3D audio listener.
     void setListenerPosition(float x, float y, float z);
     void setListenerDirection(float x, float y, float z);
@@ -35,12 +48,18 @@ private:
 
     ma_sound roomHum;
     ma_sound fluorescentBuzz;
-    ma_sound eventSound; // Add this
+    ma_sound eventSound;
+    ma_sound playerFootstepSound;
+
+    // Stage 4.4 - Continuous player breathing.
+    ma_sound playerBreathingSound;
 
     bool engineInitialized = false;
     bool roomHumInitialized = false;
     bool fluorescentBuzzInitialized = false;
-    bool eventSoundInitialized = false; // Add this
+    bool eventSoundInitialized = false;
+    bool playerFootstepInitialized = false;
+    bool playerBreathingInitialized = false;
 
     bool footstepsAvailable = false;
     bool distantNoiseAvailable = false;
@@ -53,6 +72,14 @@ private:
 
     float eventTimer = 0.0f;
     float nextEventTime = 20.0f;
+
+    // Stage 4.3 - Player footstep timing.
+    float footstepTimer = 0.0f;
+    float walkingFootstepInterval = 0.48f;
+    float sprintingFootstepInterval = 0.32f;
+    // Stage 4.4 - Dynamic breathing intensity.
+    float currentBreathingVolume = 0.0f;
+    float targetBreathingVolume = 0.0f;
 
     std::mt19937 randomGenerator;
 

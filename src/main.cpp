@@ -64,6 +64,7 @@ const float STAMINA_DRAIN_RATE = 32.0f;
 const float STAMINA_REGEN_RATE = 22.0f;
 const float MIN_STAMINA_TO_SPRINT = 1.0f;
 bool playerIsSprinting = false;
+bool playerIsMoving = false;
 bool gameOver = false;
 
 // ============================================================
@@ -1629,6 +1630,8 @@ void restartGame()
 
 void processInput(float deltaTime)
 {
+    // Reset movement detection before processing this frame.
+    playerIsMoving = false;
     const bool upPressed = keyJustPressed(GLFW_KEY_UP, upKeyWasPressed);
     const bool downPressed = keyJustPressed(GLFW_KEY_DOWN, downKeyWasPressed);
     const bool enterPressed = keyJustPressed(GLFW_KEY_ENTER, enterKeyWasPressed);
@@ -1884,13 +1887,21 @@ void processInput(float deltaTime)
 
     if (isMoving)
     {
+        // Remember the player's position before collision checks.
+        const glm::vec3 previousPosition = cameraPosition;
+
         movement = glm::normalize(movement);
         glm::vec3 nextPosition = cameraPosition + movement * velocity;
 
         if (maze.canOccupy(nextPosition.x, cameraPosition.z))
             cameraPosition.x = nextPosition.x;
+
         if (maze.canOccupy(cameraPosition.x, nextPosition.z))
             cameraPosition.z = nextPosition.z;
+
+        // Only count movement if the player actually changed position.
+        playerIsMoving =
+            glm::distance(cameraPosition, previousPosition) > 0.001f;
     }
 
     cameraPosition.y = 1.6f;
@@ -3290,6 +3301,16 @@ int main()
                 !gameOver && !victory && !mainMenuActive &&
                 !pauseMenuActive && !controlsMenuActive && !inventoryOpen;
 
+            // ========================================================
+            // STAGE 4.4 - UPDATE PLAYER BREATHING
+            // ========================================================
+
+            audio.updatePlayerBreathing(
+                deltaTime,
+                gameplayActive && playerIsMoving,
+                gameplayActive && playerIsSprinting,
+                playerStamina / MAX_PLAYER_STAMINA);
+
             if (gameplayActive)
             {
 
@@ -3307,8 +3328,15 @@ int main()
                     cameraFront.y,
                     cameraFront.z);
 
+                // Stage 4.3 - Update player footsteps.
+                audio.updatePlayerFootsteps(
+                    deltaTime,
+                    playerIsMoving,
+                    playerIsSprinting);
+
                 // Random audio and visual horror events only advance during play.
                 audio.update(deltaTime);
+
                 updateHorrorEvents(deltaTime);
                 updateFlashlightBattery(deltaTime);
 
