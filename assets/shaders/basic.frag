@@ -17,6 +17,7 @@ uniform int flashlightEnabled;
 uniform sampler2D environmentTexture;
 
 uniform float roomLightIntensity;
+uniform float fluorescentTime;
 uniform int isEmissive;
 uniform int surfaceType;
 
@@ -302,17 +303,30 @@ void main()
             0.055 * distanceToLight * distanceToLight
         );
 
+        // Fluorescent light gradually fades into surrounding darkness.
         float rangeFade = 1.0 - smoothstep(
-            5.0,
-            11.0,
+            4.5,
+            9.5,
             distanceToLight
         );
+
+        // Each fluorescent light has a slightly different flicker pattern.
+float lightPhase = dot(
+    ceilingLightPositions[i].xz,
+    vec2(1.73, 2.41)
+);
+
+float individualFlicker =
+    1.0 +
+    sin(fluorescentTime * 1.7 + lightPhase) * 0.018 +
+    sin(fluorescentTime * 4.3 + lightPhase * 1.7) * 0.009;
 
         float localIntensity =
             diffuse *
             attenuation *
             rangeFade *
             roomLightIntensity *
+            individualFlicker *
             3.0;
 
         lighting +=

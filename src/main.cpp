@@ -135,6 +135,26 @@ unsigned int hudVAO = 0;
 unsigned int hudVBO = 0;
 unsigned int hudShader = 0;
 
+// ============================================================
+// STAGE 3.6 - FRAMEBUFFER POST-PROCESSING RESOURCES
+// ============================================================
+
+unsigned int postProcessVAO = 0;
+unsigned int postProcessVBO = 0;
+unsigned int postProcessShader = 0;
+
+unsigned int sceneFramebuffer = 0;
+unsigned int sceneColorTexture = 0;
+unsigned int sceneDepthBuffer = 0;
+
+int sceneFramebufferWidth = 0;
+int sceneFramebufferHeight = 0;
+
+// Window resize tracking for the scene framebuffer.
+int pendingFramebufferWidth = 0;
+int pendingFramebufferHeight = 0;
+bool sceneFramebufferResizePending = false;
+
 unsigned int wallpaperTexture = 0;
 unsigned int carpetTexture = 0;
 unsigned int ceilingTexture = 0;
@@ -1528,6 +1548,14 @@ void framebufferSizeCallback(
     int height)
 {
     glViewport(0, 0, width, height);
+
+    // Save the new dimensions for safe framebuffer recreation.
+    if (width > 0 && height > 0)
+    {
+        pendingFramebufferWidth = width;
+        pendingFramebufferHeight = height;
+        sceneFramebufferResizePending = true;
+    }
 }
 
 // Forward declaration: restartGame updates the window title.
@@ -2132,6 +2160,330 @@ unsigned int createHudShader()
     }
 
     return program;
+}
+
+// ============================================================
+// STAGE 3.6 - POST-PROCESSING SHADER
+// ============================================================
+
+unsigned int createPostProcessShader()
+{
+    const std::string vertexSource = R"(
+        #version 330 core
+
+        layout (location = 0) in vec2 aPosition;
+        layout (location = 1) in vec2 aTexCoord;
+
+        out vec2 TexCoord;
+
+        void main()
+        {
+            TexCoord = aTexCoord;
+            gl_Position = vec4(aPosition, 0.0, 1.0);
+        }
+    )";
+
+    const std::string fragmentSource = R"(
+        #version 330 core
+
+        in vec2 TexCoord;
+        out vec4 FragColor;
+
+        uniform sampler2D sceneTexture;
+        uniform float effectTime;
+
+        void main()
+        {
+            vec3 sceneColor = texture(
+                sceneTexture,
+                TexCoord
+            ).rgb;
+
+            // Cinematic contrast.
+            sceneColor =
+                (sceneColor - vec3(0.18)) * 1.06
+                + vec3(0.18);
+
+            // Subtle aged-yellow color grading.
+            sceneColor *= vec3(
+                1.025,
+                1.0,
+                0.965
+            );
+
+            // Slightly desaturate the environment.
+            float luminance = dot(
+                sceneColor,
+                vec3(0.299, 0.587, 0.114)
+            );
+
+            sceneColor = mix(
+                vec3(luminance),
+                sceneColor,
+                0.92
+            );
+
+            // Cinematic edge vignette.
+            vec2 centered = TexCoord - vec2(0.5);
+
+            centered.x *=
+                float(textureSize(sceneTexture, 0).x) /
+                float(textureSize(sceneTexture, 0).y);
+
+            float distanceFromCenter = length(centered);
+
+            float vignette = smoothstep(
+                0.35,
+                0.85,
+                distanceFromCenter
+            );
+
+            sceneColor *= 1.0 - vignette * 0.38;
+
+            // Very subtle animated film grain.
+            float grain = fract(
+                sin(
+                    dot(
+                        gl_FragCoord.xy +
+                        vec2(effectTime * 17.0),
+                        vec2(12.9898, 78.233)
+                    )
+                ) * 43758.5453
+            );
+
+            sceneColor +=
+                (grain - 0.5) * 0.018;
+
+            FragColor = vec4(
+                max(sceneColor, vec3(0.0)),
+                1.0
+            );
+        }
+    )";
+
+    const unsigned int vertexShader =
+        compileShader(
+            GL_VERTEX_SHADER,
+            vertexSource);
+
+    const unsigned int fragmentShader =
+        compileShader(
+            GL_FRAGMENT_SHADER,
+            fragmentSource);
+
+    const unsigned int program = glCreateProgram();
+
+    glAttachShader(program, vertexShader);
+    glAttachShader(program, fragmentShader);
+
+    glLinkProgram(program);
+
+    glDeleteShader(vertexShader);
+    glDeleteShader(fragmentShader);
+
+    int success = 0;
+
+    glGetProgramiv(
+        program,
+        GL_LINK_STATUS,
+        &success);
+
+    if (!success)
+    {
+        char infoLog[2048] = {};
+
+        glGetProgramInfoLog(
+            program,
+            sizeof(infoLog),
+            nullptr,
+            infoLog);
+
+        glDeleteProgram(program);
+
+        throw std::runtime_error(
+            std::string(
+                "Post-processing shader linking failed:\n") +
+            infoLog);
+    }
+
+    return program;
+}
+
+// ============================================================
+// STAGE 3.6 - FULLSCREEN POST-PROCESSING GEOMETRY
+// ============================================================
+
+void setupPostProcessGeometry()
+{
+    const float vertices[] =
+        {
+            // Position       // Texture coordinates
+            -1.0f, -1.0f, 0.0f, 0.0f,
+            1.0f, -1.0f, 1.0f, 0.0f,
+            1.0f, 1.0f, 1.0f, 1.0f,
+
+            -1.0f, -1.0f, 0.0f, 0.0f,
+            1.0f, 1.0f, 1.0f, 1.0f,
+            -1.0f, 1.0f, 0.0f, 1.0f};
+
+    glGenVertexArrays(1, &postProcessVAO);
+    glGenBuffers(1, &postProcessVBO);
+
+    glBindVertexArray(postProcessVAO);
+
+    glBindBuffer(
+        GL_ARRAY_BUFFER,
+        postProcessVBO);
+
+    glBufferData(
+        GL_ARRAY_BUFFER,
+        sizeof(vertices),
+        vertices,
+        GL_STATIC_DRAW);
+
+    // Position attribute.
+    glVertexAttribPointer(
+        0,
+        2,
+        GL_FLOAT,
+        GL_FALSE,
+        4 * sizeof(float),
+        (void *)0);
+
+    glEnableVertexAttribArray(0);
+
+    // Texture coordinate attribute.
+    glVertexAttribPointer(
+        1,
+        2,
+        GL_FLOAT,
+        GL_FALSE,
+        4 * sizeof(float),
+        (void *)(2 * sizeof(float)));
+
+    glEnableVertexAttribArray(1);
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+}
+
+// ============================================================
+// STAGE 3.6 - CREATE SCENE FRAMEBUFFER
+// ============================================================
+
+void createSceneFramebuffer(int width, int height)
+{
+    if (width <= 0 || height <= 0)
+    {
+        throw std::runtime_error(
+            "Invalid framebuffer dimensions.");
+    }
+
+    // Release previous framebuffer resources if resizing.
+    if (sceneFramebuffer != 0)
+        glDeleteFramebuffers(1, &sceneFramebuffer);
+
+    if (sceneColorTexture != 0)
+        glDeleteTextures(1, &sceneColorTexture);
+
+    if (sceneDepthBuffer != 0)
+        glDeleteRenderbuffers(1, &sceneDepthBuffer);
+
+    sceneFramebufferWidth = width;
+    sceneFramebufferHeight = height;
+
+    // Create framebuffer.
+    glGenFramebuffers(1, &sceneFramebuffer);
+    glBindFramebuffer(
+        GL_FRAMEBUFFER,
+        sceneFramebuffer);
+
+    // Create color texture.
+    glGenTextures(1, &sceneColorTexture);
+
+    glBindTexture(
+        GL_TEXTURE_2D,
+        sceneColorTexture);
+
+    glTexImage2D(
+        GL_TEXTURE_2D,
+        0,
+        GL_RGB8,
+        width,
+        height,
+        0,
+        GL_RGB,
+        GL_UNSIGNED_BYTE,
+        nullptr);
+
+    glTexParameteri(
+        GL_TEXTURE_2D,
+        GL_TEXTURE_MIN_FILTER,
+        GL_LINEAR);
+
+    glTexParameteri(
+        GL_TEXTURE_2D,
+        GL_TEXTURE_MAG_FILTER,
+        GL_LINEAR);
+
+    glTexParameteri(
+        GL_TEXTURE_2D,
+        GL_TEXTURE_WRAP_S,
+        GL_CLAMP_TO_EDGE);
+
+    glTexParameteri(
+        GL_TEXTURE_2D,
+        GL_TEXTURE_WRAP_T,
+        GL_CLAMP_TO_EDGE);
+
+    glFramebufferTexture2D(
+        GL_FRAMEBUFFER,
+        GL_COLOR_ATTACHMENT0,
+        GL_TEXTURE_2D,
+        sceneColorTexture,
+        0);
+
+    // Create depth and stencil renderbuffer.
+    glGenRenderbuffers(
+        1,
+        &sceneDepthBuffer);
+
+    glBindRenderbuffer(
+        GL_RENDERBUFFER,
+        sceneDepthBuffer);
+
+    glRenderbufferStorage(
+        GL_RENDERBUFFER,
+        GL_DEPTH24_STENCIL8,
+        width,
+        height);
+
+    glFramebufferRenderbuffer(
+        GL_FRAMEBUFFER,
+        GL_DEPTH_STENCIL_ATTACHMENT,
+        GL_RENDERBUFFER,
+        sceneDepthBuffer);
+
+    // Verify framebuffer.
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) !=
+        GL_FRAMEBUFFER_COMPLETE)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+        throw std::runtime_error(
+            "Scene framebuffer is incomplete.");
+    }
+
+    // Return rendering to the default framebuffer.
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+    std::cout
+        << "[POST-PROCESSING] Framebuffer created: "
+        << width << " x " << height
+        << std::endl;
 }
 
 void setupHudGeometry()
@@ -2816,8 +3168,27 @@ int main()
             std::string(BACKROOMS_ASSET_DIR) + "/audio");
 
         setupGeometry();
+
+        // Existing HUD resources.
         hudShader = createHudShader();
         setupHudGeometry();
+
+        // Stage 3.6 post-processing resources.
+        postProcessShader = createPostProcessShader();
+        setupPostProcessGeometry();
+
+        // Create the scene framebuffer using the actual window size.
+        int initialFramebufferWidth = WIDTH;
+        int initialFramebufferHeight = HEIGHT;
+
+        glfwGetFramebufferSize(
+            window,
+            &initialFramebufferWidth,
+            &initialFramebufferHeight);
+
+        createSceneFramebuffer(
+            initialFramebufferWidth,
+            initialFramebufferHeight);
 
         // Load environment textures once.
         loadEnvironmentTextures();
@@ -2896,6 +3267,23 @@ int main()
                 0.0f,
                 0.05f);
 
+            // ========================================================
+            // STAGE 3.6 - HANDLE FRAMEBUFFER RESIZING
+            // ========================================================
+
+            if (sceneFramebufferResizePending)
+            {
+                if (pendingFramebufferWidth > 0 &&
+                    pendingFramebufferHeight > 0)
+                {
+                    createSceneFramebuffer(
+                        pendingFramebufferWidth,
+                        pendingFramebufferHeight);
+
+                    sceneFramebufferResizePending = false;
+                }
+            }
+
             processInput(deltaTime);
 
             const bool gameplayActive =
@@ -2932,6 +3320,20 @@ int main()
 
             updatePlayerWindowTitle();
 
+            // ========================================================
+            // STAGE 3.6 - RENDER SCENE INTO OFFSCREEN FRAMEBUFFER
+            // ========================================================
+
+            glBindFramebuffer(
+                GL_FRAMEBUFFER,
+                sceneFramebuffer);
+
+            glViewport(
+                0,
+                0,
+                sceneFramebufferWidth,
+                sceneFramebufferHeight);
+
             glClearColor(
                 0.12f,
                 0.11f,
@@ -2941,6 +3343,8 @@ int main()
             glClear(
                 GL_COLOR_BUFFER_BIT |
                 GL_DEPTH_BUFFER_BIT);
+
+            glEnable(GL_DEPTH_TEST);
 
             glUseProgram(shader);
 
@@ -2965,17 +3369,24 @@ int main()
                     "roomLightIntensity"),
                 fluorescentIntensity);
 
+            // Animate individual fluorescent light fluctuations.
+            glUniform1f(
+                glGetUniformLocation(
+                    shader,
+                    "fluorescentTime"),
+                currentFrame);
+
             // Camera view.
             glm::mat4 view = glm::lookAt(
                 cameraPosition,
                 cameraPosition + cameraFront,
                 cameraUp);
 
-            // Projection.
+            // Projection uses the actual framebuffer dimensions.
             glm::mat4 projection = glm::perspective(
                 glm::radians(75.0f),
-                static_cast<float>(WIDTH) /
-                    static_cast<float>(HEIGHT),
+                static_cast<float>(sceneFramebufferWidth) /
+                    static_cast<float>(sceneFramebufferHeight),
                 0.1f,
                 100.0f);
 
@@ -3045,6 +3456,75 @@ int main()
             renderBackroomsEntity(shader);
             renderHorrorSilhouette(shader);
 
+            // ========================================================
+            // STAGE 3.6 - APPLY FULL-SCREEN POST-PROCESSING
+            // ========================================================
+
+            // Return to the actual window framebuffer.
+            glBindFramebuffer(
+                GL_FRAMEBUFFER,
+                0);
+
+            // Restore the window viewport.
+            int windowFramebufferWidth = 0;
+            int windowFramebufferHeight = 0;
+
+            glfwGetFramebufferSize(
+                window,
+                &windowFramebufferWidth,
+                &windowFramebufferHeight);
+
+            glViewport(
+                0,
+                0,
+                windowFramebufferWidth,
+                windowFramebufferHeight);
+
+            glClear(
+                GL_COLOR_BUFFER_BIT |
+                GL_DEPTH_BUFFER_BIT);
+
+            // Draw the processed 3D scene.
+            glDisable(GL_DEPTH_TEST);
+
+            glUseProgram(postProcessShader);
+
+            glActiveTexture(GL_TEXTURE0);
+
+            glBindTexture(
+                GL_TEXTURE_2D,
+                sceneColorTexture);
+
+            glUniform1i(
+                glGetUniformLocation(
+                    postProcessShader,
+                    "sceneTexture"),
+                0);
+
+            glUniform1f(
+                glGetUniformLocation(
+                    postProcessShader,
+                    "effectTime"),
+                currentFrame);
+
+            glBindVertexArray(postProcessVAO);
+
+            glDrawArrays(
+                GL_TRIANGLES,
+                0,
+                6);
+
+            glBindVertexArray(0);
+
+            glBindTexture(GL_TEXTURE_2D, 0);
+
+            // Restore depth testing for subsequent rendering.
+            glEnable(GL_DEPTH_TEST);
+
+            // ========================================================
+            // EXISTING HUD AND MENUS - PRESERVED
+            // ========================================================
+
             if (gameOver)
                 renderGameOverScreen();
             else if (victory)
@@ -3075,6 +3555,26 @@ int main()
         glDeleteBuffers(1, &VBO);
         glDeleteProgram(shader);
         glDeleteProgram(hudShader);
+
+        // STAGE 3.6 - CLEANUP POST-PROCESSING RESOURCES
+        if (sceneFramebuffer != 0)
+            glDeleteFramebuffers(1, &sceneFramebuffer);
+
+        if (sceneColorTexture != 0)
+            glDeleteTextures(1, &sceneColorTexture);
+
+        if (sceneDepthBuffer != 0)
+            glDeleteRenderbuffers(1, &sceneDepthBuffer);
+
+        if (postProcessVAO != 0)
+            glDeleteVertexArrays(1, &postProcessVAO);
+
+        if (postProcessVBO != 0)
+            glDeleteBuffers(1, &postProcessVBO);
+
+        if (postProcessShader != 0)
+            glDeleteProgram(postProcessShader);
+
         glDeleteVertexArrays(1, &hudVAO);
         glDeleteBuffers(1, &hudVBO);
 
