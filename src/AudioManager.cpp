@@ -6,6 +6,7 @@
 #include <iostream>
 #include <filesystem>
 #include <algorithm>
+#include <cmath>
 
 AudioManager::AudioManager()
     : randomGenerator(std::random_device{}())
@@ -175,6 +176,47 @@ void AudioManager::update(float deltaTime)
     }
 }
 
+// ============================================================
+// STAGE 4.1 - 3D AUDIO LISTENER
+// ============================================================
+
+void AudioManager::setListenerPosition(
+    float x,
+    float y,
+    float z)
+{
+    // Store the player's current position.
+    listenerPositionX = x;
+    listenerPositionY = y;
+    listenerPositionZ = z;
+
+    if (!engineInitialized)
+        return;
+
+    ma_engine_listener_set_position(
+        &engine,
+        0,
+        x,
+        y,
+        z);
+}
+
+void AudioManager::setListenerDirection(
+    float x,
+    float y,
+    float z)
+{
+    if (!engineInitialized)
+        return;
+
+    ma_engine_listener_set_direction(
+        &engine,
+        0,
+        x,
+        y,
+        z);
+}
+
 void AudioManager::playRandomHorrorEvent()
 {
     if (!engineInitialized)
@@ -228,13 +270,47 @@ void AudioManager::playRandomHorrorEvent()
 
     eventSoundInitialized = true;
 
-    ma_sound_set_volume(&eventSound, sfxVolume);
+    // Enable 3D positioning for this horror sound.
+    ma_sound_set_spatialization_enabled(
+        &eventSound,
+        MA_TRUE);
+
+    // Choose a random direction and distance around the player.
+    const float angle =
+        randomInterval(0.0f, 6.2831853f);
+
+    const float distance =
+        randomInterval(7.0f, 13.0f);
+
+    const float sourceX =
+        listenerPositionX + std::cos(angle) * distance;
+
+    const float sourceY =
+        listenerPositionY;
+
+    const float sourceZ =
+        listenerPositionZ + std::sin(angle) * distance;
+
+    // Place the sound in the 3D world.
+    ma_sound_set_position(
+        &eventSound,
+        sourceX,
+        sourceY,
+        sourceZ);
+
+    ma_sound_set_volume(
+        &eventSound,
+        sfxVolume);
 
     ma_sound_start(&eventSound);
 
     std::cout
         << "[AUDIO EVENT] "
         << (playFootsteps ? "Distant footsteps" : "Distant noise")
+        << " at 3D position: "
+        << sourceX << ", "
+        << sourceY << ", "
+        << sourceZ
         << std::endl;
 }
 

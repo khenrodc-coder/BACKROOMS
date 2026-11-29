@@ -3292,6 +3292,21 @@ int main()
 
             if (gameplayActive)
             {
+
+                // ========================================================
+                // STAGE 4.1 - SYNC 3D AUDIO WITH PLAYER CAMERA
+                // ========================================================
+
+                audio.setListenerPosition(
+                    cameraPosition.x,
+                    cameraPosition.y,
+                    cameraPosition.z);
+
+                audio.setListenerDirection(
+                    cameraFront.x,
+                    cameraFront.y,
+                    cameraFront.z);
+
                 // Random audio and visual horror events only advance during play.
                 audio.update(deltaTime);
                 updateHorrorEvents(deltaTime);

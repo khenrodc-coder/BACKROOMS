@@ -15,6 +15,10 @@ public:
 
     void update(float deltaTime);
 
+    // Stage 4.1 - 3D audio listener.
+    void setListenerPosition(float x, float y, float z);
+    void setListenerDirection(float x, float y, float z);
+
     void setMasterVolume(float volume);
     void setAmbienceVolume(float volume);
     void setSFXVolume(float volume);
@@ -23,6 +27,11 @@ public:
 
 private:
     ma_engine engine;
+
+    // Stage 4.2 - Stored 3D listener position.
+    float listenerPositionX = 0.0f;
+    float listenerPositionY = 0.0f;
+    float listenerPositionZ = 0.0f;
 
     ma_sound roomHum;
     ma_sound fluorescentBuzz;
