@@ -365,6 +365,62 @@ void AudioManager::updatePlayerBreathing(
         &playerBreathingSound,
         currentBreathingVolume * sfxVolume);
 }
+// ============================================================
+// STAGE 4.5 - DYNAMIC ENVIRONMENTAL AMBIENCE
+// ============================================================
+
+void AudioManager::updateEnvironmentalAmbience(
+    float deltaTime,
+    float wallDensity)
+{
+    if (!engineInitialized)
+        return;
+
+    // Keep wall density within 0.0 to 1.0.
+    wallDensity = std::clamp(
+        wallDensity,
+        0.0f,
+        1.0f);
+
+    // Enclosed areas produce a stronger room hum.
+    targetRoomHumVolume =
+        ambienceVolume *
+        (0.85f + wallDensity * 0.30f);
+
+    // Fluorescent buzzing becomes slightly more noticeable
+    // in enclosed areas.
+    targetFluorescentVolume =
+        ambienceVolume *
+        0.65f *
+        (0.90f + wallDensity * 0.20f);
+
+    // Smooth transitions between environmental sound levels.
+    const float transitionSpeed = 1.5f;
+
+    const float blend = (std::min)(1.0f,
+                                   deltaTime * transitionSpeed);
+
+    currentRoomHumVolume +=
+        (targetRoomHumVolume - currentRoomHumVolume) * blend;
+
+    currentFluorescentVolume +=
+        (targetFluorescentVolume - currentFluorescentVolume) * blend;
+
+    // Apply the updated levels to initialized sounds.
+    if (roomHumInitialized)
+    {
+        ma_sound_set_volume(
+            &roomHum,
+            currentRoomHumVolume);
+    }
+
+    if (fluorescentBuzzInitialized)
+    {
+        ma_sound_set_volume(
+            &fluorescentBuzz,
+            currentFluorescentVolume);
+    }
+}
 
 void AudioManager::update(float deltaTime)
 {
@@ -377,8 +433,9 @@ void AudioManager::update(float deltaTime)
     {
         eventTimer = 0.0f;
 
+        // Stage 4.6 - More unpredictable horror event timing.
         nextEventTime =
-            randomInterval(18.0f, 35.0f);
+            randomInterval(14.0f, 42.0f);
 
         playRandomHorrorEvent();
     }
@@ -487,8 +544,9 @@ void AudioManager::playRandomHorrorEvent()
     const float angle =
         randomInterval(0.0f, 6.2831853f);
 
+    // Stage 4.6 - Vary the distance of distant horror sounds.
     const float distance =
-        randomInterval(7.0f, 13.0f);
+        randomInterval(5.0f, 17.0f);
 
     const float sourceX =
         listenerPositionX + std::cos(angle) * distance;
@@ -506,9 +564,13 @@ void AudioManager::playRandomHorrorEvent()
         sourceY,
         sourceZ);
 
+    // Stage 4.6 - Randomize the intensity of distant horror sounds.
+    const float eventVolume =
+        randomInterval(0.45f, 0.85f);
+
     ma_sound_set_volume(
         &eventSound,
-        sfxVolume);
+        sfxVolume * eventVolume);
 
     ma_sound_start(&eventSound);
 

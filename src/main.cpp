@@ -3302,6 +3302,43 @@ int main()
                 !pauseMenuActive && !controlsMenuActive && !inventoryOpen;
 
             // ========================================================
+            // STAGE 4.5 - CALCULATE ENVIRONMENTAL WALL DENSITY
+            // ========================================================
+
+            float wallDensity = 0.0f;
+
+            if (gameplayActive)
+            {
+                const int playerRow = maze.worldToRow(cameraPosition.z);
+                const int playerCol = maze.worldToCol(cameraPosition.x);
+
+                int blockedNeighbors = 0;
+                int checkedNeighbors = 0;
+
+                // Inspect the eight cells surrounding the player.
+                for (int rowOffset = -1; rowOffset <= 1; ++rowOffset)
+                {
+                    for (int colOffset = -1; colOffset <= 1; ++colOffset)
+                    {
+                        if (rowOffset == 0 && colOffset == 0)
+                            continue;
+
+                        ++checkedNeighbors;
+
+                        if (!maze.isWalkable(
+                                playerRow + rowOffset,
+                                playerCol + colOffset))
+                        {
+                            ++blockedNeighbors;
+                        }
+                    }
+                }
+
+                wallDensity = static_cast<float>(blockedNeighbors) /
+                              static_cast<float>(checkedNeighbors);
+            }
+
+            // ========================================================
             // STAGE 4.4 - UPDATE PLAYER BREATHING
             // ========================================================
 
@@ -3327,6 +3364,11 @@ int main()
                     cameraFront.x,
                     cameraFront.y,
                     cameraFront.z);
+
+                // Stage 4.5 - Update environmental ambience.
+                audio.updateEnvironmentalAmbience(
+                    deltaTime,
+                    wallDensity);
 
                 // Stage 4.3 - Update player footsteps.
                 audio.updatePlayerFootsteps(

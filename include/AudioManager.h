@@ -15,6 +15,11 @@ public:
 
     void update(float deltaTime);
 
+    // Stage 4.5 - Dynamic environmental ambience.
+    void updateEnvironmentalAmbience(
+        float deltaTime,
+        float wallDensity);
+
     // Stage 4.3 - Player movement footsteps.
     void updatePlayerFootsteps(
         float deltaTime,
@@ -69,6 +74,13 @@ private:
 
     float ambienceVolume = 0.35f;
     float sfxVolume = 0.65f;
+
+    // Stage 4.5 - Dynamic environmental audio levels.
+    float currentRoomHumVolume = 0.35f;
+    float targetRoomHumVolume = 0.35f;
+
+    float currentFluorescentVolume = 0.2275f;
+    float targetFluorescentVolume = 0.2275f;
 
     float eventTimer = 0.0f;
     float nextEventTime = 20.0f;
