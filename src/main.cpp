@@ -173,6 +173,49 @@ int randomHorrorInt(int minimum, int maximum)
     return distribution(horrorRandomGenerator);
 }
 
+// ============================================================
+// STAGE 2.1 - DETERMINISTIC ENVIRONMENTAL SURFACE VARIATION
+// ============================================================
+
+glm::vec3 getSurfaceTint(
+    int row,
+    int col,
+    std::uint32_t salt,
+    float minimumTint,
+    float maximumTint)
+{
+    auto calculateChannel = [&](std::uint32_t channel)
+    {
+        std::uint32_t hash =
+            static_cast<std::uint32_t>(row) * 0x8DA6B343u;
+
+        hash ^=
+            static_cast<std::uint32_t>(col) * 0xD8163841u;
+
+        hash ^= salt;
+        hash ^= channel * 0xCB1AB31Fu;
+
+        // Mix the hash to produce stable pseudo-random values.
+        hash ^= hash >> 16;
+        hash *= 0x7FEB352Du;
+        hash ^= hash >> 15;
+        hash *= 0x846CA68Bu;
+        hash ^= hash >> 16;
+
+        const float variation =
+            static_cast<float>(hash & 0x00FFFFFFu) /
+            16777215.0f;
+
+        return minimumTint +
+               variation * (maximumTint - minimumTint);
+    };
+
+    return glm::vec3(
+        calculateChannel(0u),
+        calculateChannel(1u),
+        calculateChannel(2u));
+}
+
 bool placeDistantSilhouette()
 {
     std::vector<glm::vec3> candidates;
@@ -695,7 +738,8 @@ void drawCube(
     glm::vec3 color,
     unsigned int texture,
     glm::vec2 textureRepeat,
-    bool emissive = false)
+    bool emissive = false,
+    int surfaceType = 0)
 {
     glm::mat4 model(1.0f);
 
@@ -722,6 +766,10 @@ void drawCube(
     glUniform1i(
         glGetUniformLocation(shader, "isEmissive"),
         emissive ? 1 : 0);
+
+    glUniform1i(
+        glGetUniformLocation(shader, "surfaceType"),
+        surfaceType);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
@@ -1269,10 +1317,17 @@ void renderRoom(unsigned int shader)
                     {Maze::CELL_SIZE,
                      0.2f,
                      Maze::CELL_SIZE},
-                    {1.0f, 1.0f, 1.0f},
+                    getSurfaceTint(
+                        row,
+                        col,
+                        0xA341316Cu,
+                        0.94f,
+                        1.0f),
                     carpetTexture,
                     {Maze::CELL_SIZE,
-                     Maze::CELL_SIZE});
+                     Maze::CELL_SIZE},
+                    false,
+                    1);
 
                 // Textured ceiling.
                 drawCube(
@@ -1284,7 +1339,9 @@ void renderRoom(unsigned int shader)
                     {1.0f, 1.0f, 1.0f},
                     ceilingTexture,
                     {Maze::CELL_SIZE,
-                     Maze::CELL_SIZE});
+                     Maze::CELL_SIZE},
+                    false,
+                    3);
 
                 // Fluorescent ceiling panels.
                 if (row % 6 == 1 && col % 6 == 1)
@@ -1308,10 +1365,17 @@ void renderRoom(unsigned int shader)
                     {Maze::CELL_SIZE,
                      Maze::WALL_HEIGHT,
                      Maze::CELL_SIZE},
-                    {1.0f, 1.0f, 1.0f},
+                    getSurfaceTint(
+                        row,
+                        col,
+                        0xC8013EA4u,
+                        0.90f,
+                        1.0f),
                     wallpaperTexture,
                     {Maze::CELL_SIZE,
-                     Maze::WALL_HEIGHT});
+                     Maze::WALL_HEIGHT},
+                    false,
+                    2);
             }
         }
     }
