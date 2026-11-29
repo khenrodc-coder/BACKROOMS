@@ -22,6 +22,15 @@ public:
         float deltaTime,
         float wallDensity);
 
+    // Stage 6.2 - Enemy proximity ambience.
+    void updateEnemyProximity(
+        float deltaTime,
+        float enemyDistance,
+        bool enemyActive);
+
+    // Stage 6.3 - One-shot enemy chase transition.
+    void playChaseTransition();
+
     // Stage 4.3 - Player movement footsteps.
     void updatePlayerFootsteps(
         float deltaTime,
@@ -58,6 +67,11 @@ private:
     ma_sound eventSound;
     ma_sound playerFootstepSound;
 
+    // Stage 6.2 - Enemy proximity ambience.
+    ma_sound enemyProximitySound;
+    // Stage 6.3 - Enemy chase transition sound.
+    ma_sound chaseTransitionSound;
+
     // Stage 4.4 - Dual player breathing sounds.
     ma_sound playerBreathingNormalSound;
     ma_sound playerBreathingFastSound;
@@ -67,6 +81,10 @@ private:
     bool fluorescentBuzzInitialized = false;
     bool eventSoundInitialized = false;
     bool playerFootstepInitialized = false;
+    // Stage 6.2 - Enemy proximity ambience.
+    bool enemyProximityInitialized = false;
+    // Stage 6.3 - Enemy chase transition sound.
+    bool chaseTransitionInitialized = false;
     bool playerBreathingNormalInitialized = false;
     bool playerBreathingFastInitialized = false;
 
@@ -78,6 +96,10 @@ private:
 
     float ambienceVolume = 0.35f;
     float sfxVolume = 0.65f;
+
+    // Stage 6.2 - Smooth enemy proximity audio.
+    float currentEnemyProximityVolume = 0.0f;
+    float targetEnemyProximityVolume = 0.0f;
 
     // Stage 4.5 - Dynamic environmental audio levels.
     float currentRoomHumVolume = 0.35f;

@@ -54,9 +54,12 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     const std::string sfxDirectory =
         audioDirectory + "/sfx/";
 
-    // Audio asset paths.
     const std::string roomHumPath =
         ambienceDirectory + "room_hum.wav";
+
+    // Stage 6.2 - Dedicated enemy proximity ambience.
+    const std::string enemyProximityPath =
+        ambienceDirectory + "enemy_proximity.mp3";
 
     // Real fluorescent light recording from Pixabay.
     const std::string fluorescentPath =
@@ -65,7 +68,7 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     footstepsPath =
         sfxDirectory + "distant_footsteps.wav";
 
-    const std::string distantNoisePath =
+    distantNoisePath =
         sfxDirectory + "distant_noise.wav";
 
     // Stage 4.4 - Separate normal and fast player breathing.
@@ -78,12 +81,16 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     // Separate sound used for the player's own footsteps.
     const std::string playerFootstepPath =
         sfxDirectory + "player_footstep.wav";
+    // Stage 6.3 - Enemy chase transition sound.
+    const std::string chaseTransitionPath =
+        sfxDirectory + "mixkit-terror-transition.wav";
 
     // Check optional audio assets.
     auto loadLoop = [&](const std::string &path,
                         ma_sound &sound,
                         bool &initialized,
-                        float volume)
+                        float volume,
+                        ma_uint32 soundFlags)
     {
         if (!std::filesystem::exists(path))
         {
@@ -98,7 +105,7 @@ bool AudioManager::initialize(const std::string &audioDirectory)
         ma_result loadResult = ma_sound_init_from_file(
             &engine,
             path.c_str(),
-            0,
+            soundFlags,
             nullptr,
             nullptr,
             &sound);
@@ -133,24 +140,76 @@ bool AudioManager::initialize(const std::string &audioDirectory)
         roomHumPath,
         roomHum,
         roomHumInitialized,
-        ambienceVolume);
+        ambienceVolume,
+        0);
+
+    // ============================================================
+    // STAGE 6.2 - LOAD ENEMY PROXIMITY AMBIENCE
+    // ============================================================
+
+    loadLoop(
+        enemyProximityPath,
+        enemyProximitySound,
+        enemyProximityInitialized,
+        0.0f,
+        MA_SOUND_FLAG_NO_SPATIALIZATION);
 
     // Fluorescent buzzing.
     loadLoop(
         fluorescentPath,
         fluorescentBuzz,
         fluorescentBuzzInitialized,
-        ambienceVolume * 0.65f);
+        ambienceVolume * 0.65f,
+        0);
+
+    // ============================================================
+    // STAGE 6.3 - LOAD ENEMY CHASE TRANSITION SOUND
+    // ============================================================
+
+    if (std::filesystem::exists(chaseTransitionPath))
+    {
+        ma_result chaseResult = ma_sound_init_from_file(
+            &engine,
+            chaseTransitionPath.c_str(),
+            MA_SOUND_FLAG_NO_SPATIALIZATION,
+            nullptr,
+            nullptr,
+            &chaseTransitionSound);
+
+        if (chaseResult == MA_SUCCESS)
+        {
+            chaseTransitionInitialized = true;
+
+            ma_sound_set_volume(
+                &chaseTransitionSound,
+                sfxVolume);
+
+            std::cout
+                << "[AUDIO] Chase transition loaded: "
+                << chaseTransitionPath
+                << std::endl;
+        }
+        else
+        {
+            std::cerr
+                << "[AUDIO WARNING] Could not load chase transition: "
+                << ma_result_description(chaseResult)
+                << std::endl;
+        }
+    }
+    else
+    {
+        std::cerr
+            << "[AUDIO WARNING] Missing chase transition: "
+            << chaseTransitionPath
+            << std::endl;
+    }
 
     footstepsAvailable =
         std::filesystem::exists(footstepsPath);
 
     distantNoiseAvailable =
         std::filesystem::exists(distantNoisePath);
-
-    // ============================================================
-    // STAGE 4.4 - LOAD PLAYER BREATHING
-    // ============================================================
 
     // ============================================================
     // STAGE 4.4 - LOAD NORMAL AND FAST PLAYER BREATHING
@@ -490,6 +549,75 @@ void AudioManager::updateEnvironmentalAmbience(
     }
 }
 
+// ============================================================
+// STAGE 6.2 - ENEMY PROXIMITY AUDIO
+// ============================================================
+
+void AudioManager::updateEnemyProximity(
+    float deltaTime,
+    float enemyDistance,
+    bool enemyActive)
+{
+    if (!engineInitialized || !enemyProximityInitialized)
+        return;
+
+    // Enemy presence becomes noticeable within 18 world units.
+    // Maximum intensity occurs within 3 world units.
+    float proximity = 0.0f;
+
+    if (enemyActive)
+    {
+        proximity = std::clamp(
+            (18.0f - enemyDistance) / 15.0f,
+            0.0f,
+            1.0f);
+    }
+
+    // Smoothstep creates a gradual, natural intensity curve.
+    proximity =
+        proximity * proximity *
+        (3.0f - 2.0f * proximity);
+
+    // Respect the user's ambience volume setting.
+    targetEnemyProximityVolume =
+        ambienceVolume * 1.0f * proximity;
+
+    // Smoothly fade the sound in and out.
+    const float transitionSpeed = 1.8f;
+
+    const float blend = std::clamp(
+        deltaTime * transitionSpeed,
+        0.0f,
+        1.0f);
+
+    currentEnemyProximityVolume +=
+        (targetEnemyProximityVolume -
+         currentEnemyProximityVolume) *
+        blend;
+
+    ma_sound_set_volume(
+        &enemyProximitySound,
+        currentEnemyProximityVolume);
+
+    // TEMPORARY DEBUG - Stage 6.2
+    static float debugTimer = 0.0f;
+    debugTimer += deltaTime;
+
+    if (debugTimer >= 1.0f)
+    {
+        debugTimer = 0.0f;
+
+        std::cout
+            << "[PROXIMITY DEBUG] Active: " << enemyActive
+            << " | Distance: " << enemyDistance
+            << " | Target Volume: " << targetEnemyProximityVolume
+            << " | Current Volume: " << currentEnemyProximityVolume
+            << " | Playing: "
+            << ma_sound_is_playing(&enemyProximitySound)
+            << std::endl;
+    }
+}
+
 void AudioManager::update(float deltaTime, const Maze &maze)
 {
     if (!engineInitialized)
@@ -765,6 +893,33 @@ void AudioManager::setAmbienceVolume(float volume)
     }
 }
 
+// ============================================================
+// STAGE 6.3 - PLAY ENEMY CHASE TRANSITION
+// ============================================================
+
+void AudioManager::playChaseTransition()
+{
+    if (!engineInitialized || !chaseTransitionInitialized)
+        return;
+
+    // Do not restart the sound if it is already playing.
+    if (ma_sound_is_playing(&chaseTransitionSound))
+        return;
+
+    ma_sound_set_volume(
+        &chaseTransitionSound,
+        sfxVolume);
+
+    ma_sound_seek_to_pcm_frame(
+        &chaseTransitionSound,
+        0);
+
+    ma_sound_start(&chaseTransitionSound);
+
+    std::cout
+        << "[AUDIO] Enemy chase transition triggered.\n";
+}
+
 void AudioManager::setSFXVolume(float volume)
 {
     sfxVolume = std::clamp(volume, 0.0f, 1.0f);
@@ -782,6 +937,20 @@ void AudioManager::shutdown()
     {
         ma_sound_uninit(&roomHum);
         roomHumInitialized = false;
+    }
+
+    // Stage 6.2 - Clean up enemy proximity ambience.
+    if (enemyProximityInitialized)
+    {
+        ma_sound_uninit(&enemyProximitySound);
+        enemyProximityInitialized = false;
+    }
+
+    // Stage 6.3 - Clean up enemy chase transition sound.
+    if (chaseTransitionInitialized)
+    {
+        ma_sound_uninit(&chaseTransitionSound);
+        chaseTransitionInitialized = false;
     }
 
     if (fluorescentBuzzInitialized)

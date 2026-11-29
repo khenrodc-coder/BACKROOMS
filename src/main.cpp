@@ -132,6 +132,17 @@ bool restartKeyWasPressed = false;
 float damageFlashTimer = 0.0f;
 constexpr float DAMAGE_FLASH_DURATION = 0.38f;
 
+// ============================================================
+// STAGE 6.1 - DYNAMIC PSYCHOLOGICAL TENSION
+// ============================================================
+
+float psychologicalTension = 0.0f;
+// ============================================================
+// STAGE 6.3 - ENEMY CHASE TRANSITION TRACKING
+// ============================================================
+
+bool wasEnemyChasing = false;
+
 unsigned int hudVAO = 0;
 unsigned int hudVBO = 0;
 unsigned int hudShader = 0;
@@ -1586,6 +1597,8 @@ void restartGame()
     playerStamina = MAX_PLAYER_STAMINA;
     playerIsSprinting = false;
     damageFlashTimer = 0.0f;
+    psychologicalTension = 0.0f;
+    wasEnemyChasing = false;
 
     // Start a fresh survival run with full flashlight charge and empty inventory.
     medkitCount = 0;
@@ -2028,8 +2041,9 @@ unsigned int createHudShader()
     uniform int screenEffectEnabled;
     uniform vec2 screenSize;
     uniform float damageFlash;
-    uniform float lowHealthStrength;
-    uniform float effectTime;
+uniform float lowHealthStrength;
+uniform float psychologicalTension;
+uniform float effectTime;
 
     // Small animated screen noise.
     float hashNoise(vec2 p)
@@ -2096,11 +2110,27 @@ unsigned int createHudShader()
 
         float hitAlpha = damageFlash * 0.48;
 
-        float redAlpha = clamp(
-            max(hitAlpha, criticalAlpha),
-            0.0,
-            0.62
-        );
+// ----------------------------------------------------
+// STAGE 6.1 - PSYCHOLOGICAL TENSION PULSE
+// ----------------------------------------------------
+
+float tensionPulse =
+    0.5 + 0.5 * sin(effectTime * 2.1);
+
+float tensionAlpha =
+    psychologicalTension *
+    smoothstep(0.28, 0.88, edgeDistance) *
+    (0.025 + tensionPulse * 0.025);
+
+// Combine tension, damage, and low-health effects.
+float redAlpha = clamp(
+    max(
+        max(hitAlpha, criticalAlpha),
+        tensionAlpha
+    ),
+    0.0,
+    0.62
+);
 
         vec3 redColor =
             vec3(0.72, 0.015, 0.02);
@@ -2937,6 +2967,9 @@ void renderPlayerHud()
         glGetUniformLocation(hudShader, "lowHealthStrength"),
         lowHealthStrength);
     glUniform1f(
+        glGetUniformLocation(hudShader, "psychologicalTension"),
+        psychologicalTension);
+    glUniform1f(
         glGetUniformLocation(hudShader, "effectTime"),
         static_cast<float>(glfwGetTime()));
 
@@ -3408,6 +3441,62 @@ int main()
                         std::cout << "Press R to restart or ESC to exit.\n";
                     }
                 }
+                // ========================================================
+                // STAGE 6.3 - DETECT ENEMY CHASE TRANSITION
+                // ========================================================
+
+                const bool enemyIsChasing =
+                    backroomsEntity.isChasing();
+
+                // Play the transition sound only when entering Chase.
+                if (enemyIsChasing && !wasEnemyChasing && !gameOver)
+                {
+                    audio.playChaseTransition();
+                }
+
+                wasEnemyChasing = enemyIsChasing;
+                // ========================================================
+                // STAGE 6.1 - UPDATE PSYCHOLOGICAL TENSION
+                // ========================================================
+
+                float targetTension = 0.0f;
+
+                float enemyDistance = 999.0f;
+                const bool enemyActive = backroomsEntity.isActive();
+
+                if (enemyActive)
+                {
+                    enemyDistance = glm::distance(
+                        cameraPosition,
+                        backroomsEntity.getPosition());
+
+                    // Tension begins increasing within 18 world units.
+                    // Maximum proximity tension occurs at 4 units.
+                    const float proximity = glm::clamp(
+                        (18.0f - enemyDistance) / 14.0f,
+                        0.0f,
+                        1.0f);
+
+                    // Smooth the transition instead of using a linear ramp.
+                    targetTension =
+                        proximity * proximity *
+                        (3.0f - 2.0f * proximity);
+                }
+
+                // Gradually increase or decrease psychological tension.
+                psychologicalTension = glm::mix(
+                    psychologicalTension,
+                    targetTension,
+                    glm::clamp(deltaTime * 2.5f, 0.0f, 1.0f));
+
+                // ========================================================
+                // STAGE 6.2 - UPDATE ENEMY PROXIMITY AUDIO
+                // ========================================================
+
+                audio.updateEnemyProximity(
+                    deltaTime,
+                    enemyDistance,
+                    enemyActive);
             }
 
             updatePlayerWindowTitle();
