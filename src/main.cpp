@@ -773,34 +773,64 @@ void drawCube(
     bool emissive = false,
     int surfaceType = 0)
 {
+    // Cache uniform locations instead of looking them up
+    // every time a cube is rendered.
+    static unsigned int cachedShader = 0;
+
+    static GLint modelLocation = -1;
+    static GLint objectColorLocation = -1;
+    static GLint textureRepeatLocation = -1;
+    static GLint emissiveLocation = -1;
+    static GLint surfaceTypeLocation = -1;
+
+    // Refresh the cache only if the shader changes.
+    if (cachedShader != shader)
+    {
+        cachedShader = shader;
+
+        modelLocation =
+            glGetUniformLocation(shader, "model");
+
+        objectColorLocation =
+            glGetUniformLocation(shader, "objectColor");
+
+        textureRepeatLocation =
+            glGetUniformLocation(shader, "textureRepeat");
+
+        emissiveLocation =
+            glGetUniformLocation(shader, "isEmissive");
+
+        surfaceTypeLocation =
+            glGetUniformLocation(shader, "surfaceType");
+    }
+
     glm::mat4 model(1.0f);
 
     model = glm::translate(model, position);
     model = glm::scale(model, scale);
 
     glUniformMatrix4fv(
-        glGetUniformLocation(shader, "model"),
+        modelLocation,
         1,
         GL_FALSE,
         glm::value_ptr(model));
 
     glUniform3fv(
-        glGetUniformLocation(shader, "objectColor"),
+        objectColorLocation,
         1,
         glm::value_ptr(color));
 
     glUniform2fv(
-        glGetUniformLocation(shader, "textureRepeat"),
+        textureRepeatLocation,
         1,
         glm::value_ptr(textureRepeat));
 
-    // Tell the shader whether this surface emits light.
     glUniform1i(
-        glGetUniformLocation(shader, "isEmissive"),
+        emissiveLocation,
         emissive ? 1 : 0);
 
     glUniform1i(
-        glGetUniformLocation(shader, "surfaceType"),
+        surfaceTypeLocation,
         surfaceType);
 
     glActiveTexture(GL_TEXTURE0);
@@ -1325,12 +1355,100 @@ void renderEscapeObjectives(unsigned int shader)
         {1.0f, 1.0f},
         true);
 }
+
+// ============================================================
+// CAMERA FRUSTUM CULLING
+// ============================================================
+
+void extractFrustumPlanes(
+    const glm::mat4 &viewProjection,
+    glm::vec4 planes[6])
+{
+    // Left plane.
+    planes[0] = glm::vec4(
+        viewProjection[0][3] + viewProjection[0][0],
+        viewProjection[1][3] + viewProjection[1][0],
+        viewProjection[2][3] + viewProjection[2][0],
+        viewProjection[3][3] + viewProjection[3][0]);
+
+    // Right plane.
+    planes[1] = glm::vec4(
+        viewProjection[0][3] - viewProjection[0][0],
+        viewProjection[1][3] - viewProjection[1][0],
+        viewProjection[2][3] - viewProjection[2][0],
+        viewProjection[3][3] - viewProjection[3][0]);
+
+    // Bottom plane.
+    planes[2] = glm::vec4(
+        viewProjection[0][3] + viewProjection[0][1],
+        viewProjection[1][3] + viewProjection[1][1],
+        viewProjection[2][3] + viewProjection[2][1],
+        viewProjection[3][3] + viewProjection[3][1]);
+
+    // Top plane.
+    planes[3] = glm::vec4(
+        viewProjection[0][3] - viewProjection[0][1],
+        viewProjection[1][3] - viewProjection[1][1],
+        viewProjection[2][3] - viewProjection[2][1],
+        viewProjection[3][3] - viewProjection[3][1]);
+
+    // Near plane.
+    planes[4] = glm::vec4(
+        viewProjection[0][3] + viewProjection[0][2],
+        viewProjection[1][3] + viewProjection[1][2],
+        viewProjection[2][3] + viewProjection[2][2],
+        viewProjection[3][3] + viewProjection[3][2]);
+
+    // Far plane.
+    planes[5] = glm::vec4(
+        viewProjection[0][3] - viewProjection[0][2],
+        viewProjection[1][3] - viewProjection[1][2],
+        viewProjection[2][3] - viewProjection[2][2],
+        viewProjection[3][3] - viewProjection[3][2]);
+
+    // Normalize all six planes.
+    for (int i = 0; i < 6; ++i)
+    {
+        float normalLength =
+            glm::length(glm::vec3(planes[i]));
+
+        if (normalLength > 0.0f)
+            planes[i] /= normalLength;
+    }
+}
+
+bool isSphereVisible(
+    const glm::vec4 planes[6],
+    const glm::vec3 &center,
+    float radius)
+{
+    for (int i = 0; i < 6; ++i)
+    {
+        float distance =
+            glm::dot(
+                glm::vec3(planes[i]),
+                center) +
+            planes[i].w;
+
+        if (distance < -radius)
+            return false;
+    }
+
+    return true;
+}
+
 // ============================================================
 // BACKROOMS ENVIRONMENT
 // ============================================================
 
-void renderRoom(unsigned int shader)
+void renderRoom(
+    unsigned int shader,
+    const glm::vec4 frustumPlanes[6])
 {
+    constexpr float RENDER_DISTANCE = 35.0f;
+    constexpr float RENDER_DISTANCE_SQUARED =
+        RENDER_DISTANCE * RENDER_DISTANCE;
+
     for (int row = 0; row < maze.getHeight(); row++)
     {
         for (int col = 0; col < maze.getWidth(); col++)
@@ -1339,6 +1457,29 @@ void renderRoom(unsigned int shader)
 
             const float x = position.first;
             const float z = position.second;
+
+            const float dx = x - cameraPosition.x;
+            const float dz = z - cameraPosition.z;
+
+            const float distanceSquared =
+                dx * dx + dz * dz;
+
+            if (distanceSquared > RENDER_DISTANCE_SQUARED)
+                continue;
+
+            // Skip cells outside the camera's viewing frustum.
+            const glm::vec3 cellCenter(
+                x,
+                1.965f,
+                z);
+
+            if (!isSphereVisible(
+                    frustumPlanes,
+                    cellCenter,
+                    3.0f))
+            {
+                continue;
+            }
 
             if (maze.isWalkable(row, col))
             {
@@ -3580,6 +3721,15 @@ int main()
                 0.1f,
                 100.0f);
 
+            // Build the camera viewing frustum once per frame.
+            glm::mat4 viewProjection = projection * view;
+
+            glm::vec4 frustumPlanes[6];
+
+            extractFrustumPlanes(
+                viewProjection,
+                frustumPlanes);
+
             glUniformMatrix4fv(
                 glGetUniformLocation(shader, "view"),
                 1,
@@ -3640,7 +3790,7 @@ int main()
                     "flashlightEnabled"),
                 flashlightEnabled ? 1 : 0);
 
-            renderRoom(shader);
+            renderRoom(shader, frustumPlanes);
             renderSurvivalPickups(shader);
             renderEscapeObjectives(shader);
             renderBackroomsEntity(shader);

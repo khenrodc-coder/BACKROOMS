@@ -7,8 +7,8 @@
 class Maze
 {
 public:
-    static constexpr int WIDTH = 25;
-    static constexpr int HEIGHT = 25;
+    static constexpr int WIDTH = 40;
+    static constexpr int HEIGHT = 40;
 
     static constexpr float CELL_SIZE = 2.5f;
     static constexpr float WALL_HEIGHT = 4.0f;
@@ -22,8 +22,7 @@ public:
 
     std::pair<float, float> cellToWorld(
         int row,
-        int col
-    ) const;
+        int col) const;
 
     int worldToRow(float z) const;
     int worldToCol(float x) const;
@@ -31,9 +30,8 @@ public:
     int getWidth() const;
     int getHeight() const;
 
-    const std::vector<std::vector<int>>& getGrid() const;
+    const std::vector<std::vector<int>> &getGrid() const;
 
 private:
     std::vector<std::vector<int>> grid;
-
 };
