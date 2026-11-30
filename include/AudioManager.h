@@ -31,6 +31,12 @@ public:
     // Stage 6.3 - One-shot enemy chase transition.
     void playChaseTransition();
 
+    // Stage 6.4 - Dynamic heartbeat during enemy chase.
+    void updateChaseHeartbeat(
+        float deltaTime,
+        float enemyDistance,
+        bool enemyIsChasing);
+
     // Stage 4.3 - Player movement footsteps.
     void updatePlayerFootsteps(
         float deltaTime,
@@ -71,6 +77,8 @@ private:
     ma_sound enemyProximitySound;
     // Stage 6.3 - Enemy chase transition sound.
     ma_sound chaseTransitionSound;
+    // Stage 6.4 - Enemy chase heartbeat.
+    ma_sound chaseHeartbeatSound;
 
     // Stage 4.4 - Dual player breathing sounds.
     ma_sound playerBreathingNormalSound;
@@ -85,6 +93,8 @@ private:
     bool enemyProximityInitialized = false;
     // Stage 6.3 - Enemy chase transition sound.
     bool chaseTransitionInitialized = false;
+    // Stage 6.4 - Enemy chase heartbeat.
+    bool chaseHeartbeatInitialized = false;
     bool playerBreathingNormalInitialized = false;
     bool playerBreathingFastInitialized = false;
 
@@ -100,6 +110,9 @@ private:
     // Stage 6.2 - Smooth enemy proximity audio.
     float currentEnemyProximityVolume = 0.0f;
     float targetEnemyProximityVolume = 0.0f;
+    // Stage 6.4 - Smooth heartbeat volume.
+    float currentChaseHeartbeatVolume = 0.0f;
+    float targetChaseHeartbeatVolume = 0.0f;
 
     // Stage 4.5 - Dynamic environmental audio levels.
     float currentRoomHumVolume = 0.35f;

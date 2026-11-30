@@ -3497,6 +3497,15 @@ int main()
                     deltaTime,
                     enemyDistance,
                     enemyActive);
+
+                // ========================================================
+                // STAGE 6.4 - UPDATE ENEMY CHASE HEARTBEAT
+                // ========================================================
+
+                audio.updateChaseHeartbeat(
+                    deltaTime,
+                    enemyDistance,
+                    enemyIsChasing && !gameOver);
             }
 
             updatePlayerWindowTitle();

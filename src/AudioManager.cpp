@@ -84,6 +84,9 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     // Stage 6.3 - Enemy chase transition sound.
     const std::string chaseTransitionPath =
         sfxDirectory + "mixkit-terror-transition.wav";
+    // Stage 6.4 - Enemy chase heartbeat loop.
+    const std::string chaseHeartbeatPath =
+        sfxDirectory + "horror-suspense-hiding-heartbeat-loop.mp3";
 
     // Check optional audio assets.
     auto loadLoop = [&](const std::string &path,
@@ -204,7 +207,53 @@ bool AudioManager::initialize(const std::string &audioDirectory)
             << chaseTransitionPath
             << std::endl;
     }
+    // ============================================================
+    // STAGE 6.4 - LOAD ENEMY CHASE HEARTBEAT
+    // ============================================================
 
+    if (std::filesystem::exists(chaseHeartbeatPath))
+    {
+        ma_result heartbeatResult = ma_sound_init_from_file(
+            &engine,
+            chaseHeartbeatPath.c_str(),
+            MA_SOUND_FLAG_NO_SPATIALIZATION,
+            nullptr,
+            nullptr,
+            &chaseHeartbeatSound);
+
+        if (heartbeatResult == MA_SUCCESS)
+        {
+            chaseHeartbeatInitialized = true;
+
+            ma_sound_set_looping(
+                &chaseHeartbeatSound,
+                MA_TRUE);
+
+            // Start silent. The chase update will control its volume.
+            ma_sound_set_volume(
+                &chaseHeartbeatSound,
+                0.0f);
+
+            std::cout
+                << "[AUDIO] Chase heartbeat loaded: "
+                << chaseHeartbeatPath
+                << std::endl;
+        }
+        else
+        {
+            std::cerr
+                << "[AUDIO WARNING] Could not load chase heartbeat: "
+                << ma_result_description(heartbeatResult)
+                << std::endl;
+        }
+    }
+    else
+    {
+        std::cerr
+            << "[AUDIO WARNING] Missing chase heartbeat: "
+            << chaseHeartbeatPath
+            << std::endl;
+    }
     footstepsAvailable =
         std::filesystem::exists(footstepsPath);
 
@@ -920,6 +969,89 @@ void AudioManager::playChaseTransition()
         << "[AUDIO] Enemy chase transition triggered.\n";
 }
 
+// ============================================================
+// STAGE 6.4 - DYNAMIC HEARTBEAT DURING ENEMY CHASE
+// ============================================================
+
+void AudioManager::updateChaseHeartbeat(
+    float deltaTime,
+    float enemyDistance,
+    bool enemyIsChasing)
+{
+    if (!engineInitialized || !chaseHeartbeatInitialized)
+        return;
+
+    if (enemyIsChasing)
+    {
+        // Start the heartbeat when the enemy begins chasing.
+        if (!ma_sound_is_playing(&chaseHeartbeatSound))
+        {
+            ma_sound_seek_to_pcm_frame(
+                &chaseHeartbeatSound,
+                0);
+
+            ma_sound_start(&chaseHeartbeatSound);
+        }
+
+        // Heartbeat intensity increases as the enemy approaches.
+        float proximity = std::clamp(
+            (18.0f - enemyDistance) / 15.0f,
+            0.0f,
+            1.0f);
+
+        proximity =
+            proximity * proximity *
+            (3.0f - 2.0f * proximity);
+
+        // Keep the heartbeat audible throughout a chase.
+        targetChaseHeartbeatVolume =
+            sfxVolume * (0.25f + 0.75f * proximity);
+    }
+    else
+    {
+        // Fade the heartbeat out when the chase ends.
+        targetChaseHeartbeatVolume = 0.0f;
+    }
+
+    const float transitionSpeed =
+        enemyIsChasing ? 3.5f : 2.0f;
+
+    const float blend = std::clamp(
+        deltaTime * transitionSpeed,
+        0.0f,
+        1.0f);
+
+    currentChaseHeartbeatVolume +=
+        (targetChaseHeartbeatVolume -
+         currentChaseHeartbeatVolume) *
+        blend;
+
+    ma_sound_set_volume(
+        &chaseHeartbeatSound,
+        currentChaseHeartbeatVolume);
+
+    // Stop and reset after the fade-out finishes.
+    if (!enemyIsChasing &&
+        currentChaseHeartbeatVolume < 0.005f)
+    {
+        currentChaseHeartbeatVolume = 0.0f;
+        targetChaseHeartbeatVolume = 0.0f;
+
+        ma_sound_set_volume(
+            &chaseHeartbeatSound,
+            0.0f);
+
+        if (ma_sound_is_playing(&chaseHeartbeatSound))
+        {
+            ma_sound_stop(&chaseHeartbeatSound);
+
+            ma_sound_seek_to_pcm_frame(
+                &chaseHeartbeatSound,
+                0);
+        }
+    }
+}
+
 void AudioManager::setSFXVolume(float volume)
 {
     sfxVolume = std::clamp(volume, 0.0f, 1.0f);
@@ -951,6 +1083,13 @@ void AudioManager::shutdown()
     {
         ma_sound_uninit(&chaseTransitionSound);
         chaseTransitionInitialized = false;
+    }
+
+    // Stage 6.4 - Clean up enemy chase heartbeat.
+    if (chaseHeartbeatInitialized)
+    {
+        ma_sound_uninit(&chaseHeartbeatSound);
+        chaseHeartbeatInitialized = false;
     }
 
     if (fluorescentBuzzInitialized)
