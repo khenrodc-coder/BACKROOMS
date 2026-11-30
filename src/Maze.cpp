@@ -5,6 +5,7 @@
 #include <random>
 #include <chrono>
 #include <cmath>
+#include <iostream>
 
 Maze::Maze()
 {
@@ -19,6 +20,7 @@ void Maze::generate(unsigned int seed)
     grid.assign(
         HEIGHT,
         std::vector<int>(WIDTH, 0));
+    obstacles.clear();
 
     // Random seed.
     if (seed == 0)
@@ -381,6 +383,180 @@ void Maze::generate(unsigned int seed)
 
         grid[nearestRow][nearestCol] = 1;
     }
+
+    // ========================================================
+    // ABANDONED OFFICE SUPPORT COLUMNS
+    // ========================================================
+
+    const int targetColumns = randomInt(14, 18);
+
+    for (int attempt = 0;
+         attempt < 400 && static_cast<int>(obstacles.size()) < targetColumns;
+         ++attempt)
+    {
+        const int row = randomInt(9, HEIGHT - 4);
+        const int col = randomInt(3, WIDTH - 4);
+
+        // Keep columns away from walls and narrow passages.
+        bool surroundedByOpenSpace = true;
+
+        for (int r = row - 1; r <= row + 1; ++r)
+        {
+            for (int c = col - 1; c <= col + 1; ++c)
+            {
+                if (!isWalkable(r, c))
+                {
+                    surroundedByOpenSpace = false;
+                    break;
+                }
+            }
+
+            if (!surroundedByOpenSpace)
+                break;
+        }
+
+        if (!surroundedByOpenSpace)
+            continue;
+
+        auto position = cellToWorld(row, col);
+
+        // Offset the column from the navigation cell center.
+        const float offsetX =
+            randomInt(0, 1) == 0 ? -0.8f : 0.8f;
+
+        const float offsetZ =
+            randomInt(0, 1) == 0 ? -0.8f : 0.8f;
+
+        MazeObstacle column;
+
+        column.x = position.first + offsetX;
+        column.z = position.second + offsetZ;
+
+        column.halfWidth = 0.32f;
+        column.halfDepth = 0.32f;
+        column.height = 3.7f;
+
+        // Prevent columns from overlapping one another.
+        bool overlapsExisting = false;
+
+        for (const MazeObstacle &existing : obstacles)
+        {
+            const float dx = column.x - existing.x;
+            const float dz = column.z - existing.z;
+
+            if (dx * dx + dz * dz < 4.0f)
+            {
+                overlapsExisting = true;
+                break;
+            }
+        }
+
+        if (overlapsExisting)
+            continue;
+
+        obstacles.push_back(column);
+    }
+
+    // ========================================================
+    // ABANDONED OFFICE PARTITIONS
+    // ========================================================
+
+    const int targetPartitions = randomInt(10, 14);
+    int generatedPartitions = 0;
+
+    for (int attempt = 0;
+         attempt < 350 &&
+         generatedPartitions < targetPartitions;
+         ++attempt)
+    {
+        const int row = randomInt(12, HEIGHT - 4);
+        const int col = randomInt(3, WIDTH - 4);
+
+        // Require open space around the partition.
+        bool surroundedByOpenSpace = true;
+
+        for (int r = row - 1; r <= row + 1; ++r)
+        {
+            for (int c = col - 1; c <= col + 1; ++c)
+            {
+                if (!isWalkable(r, c))
+                {
+                    surroundedByOpenSpace = false;
+                    break;
+                }
+            }
+
+            if (!surroundedByOpenSpace)
+                break;
+        }
+
+        if (!surroundedByOpenSpace)
+            continue;
+
+        const auto position = cellToWorld(row, col);
+
+        MazeObstacle partition;
+
+        partition.x = position.first;
+        partition.z = position.second;
+
+        // Alternate between horizontal and vertical dividers.
+        const bool horizontal = randomInt(0, 1) == 0;
+
+        if (horizontal)
+        {
+            partition.halfWidth = 0.90f;
+            partition.halfDepth = 0.13f;
+        }
+        else
+        {
+            partition.halfWidth = 0.13f;
+            partition.halfDepth = 0.90f;
+        }
+
+        partition.height = 2.2f;
+
+        // Avoid overlapping existing columns and partitions.
+        bool overlapsExisting = false;
+
+        for (const MazeObstacle &existing : obstacles)
+        {
+            const float overlapX =
+                partition.halfWidth +
+                existing.halfWidth +
+                0.45f;
+
+            const float overlapZ =
+                partition.halfDepth +
+                existing.halfDepth +
+                0.45f;
+
+            if (std::abs(partition.x - existing.x) < overlapX &&
+                std::abs(partition.z - existing.z) < overlapZ)
+            {
+                overlapsExisting = true;
+                break;
+            }
+        }
+
+        if (overlapsExisting)
+            continue;
+
+        obstacles.push_back(partition);
+        ++generatedPartitions;
+    }
+
+    std::cout
+        << "[MAZE] Generated "
+        << generatedPartitions
+        << " office partitions."
+        << std::endl;
+
+    std::cout
+        << "[MAZE] Generated "
+        << obstacles.size()
+        << " office support columns."
+        << std::endl;
 }
 
 bool Maze::isWalkable(int row, int col) const
@@ -424,13 +600,29 @@ int Maze::worldToCol(float x) const
         std::round(
             x / CELL_SIZE + WIDTH / 2.0f));
 }
+bool Maze::isObstacleAt(float x, float z) const
+{
+    for (const MazeObstacle &obstacle : obstacles)
+    {
+        const bool insideX =
+            std::abs(x - obstacle.x) <= obstacle.halfWidth;
+
+        const bool insideZ =
+            std::abs(z - obstacle.z) <= obstacle.halfDepth;
+
+        if (insideX && insideZ)
+            return true;
+    }
+
+    return false;
+}
 
 bool Maze::canOccupy(float x, float z) const
 {
-    // Player collision radius.
+    // Player and enemy collision radius.
     const float radius = 0.35f;
 
-    // Check the center and four corners of the player.
+    // Check the center and four cardinal directions.
     const float offsets[5][2] =
         {
             {0.0f, 0.0f},
@@ -441,13 +633,38 @@ bool Maze::canOccupy(float x, float z) const
 
     for (const auto &offset : offsets)
     {
-        int row = worldToRow(z + offset[1]);
-        int col = worldToCol(x + offset[0]);
+        const float checkX = x + offset[0];
+        const float checkZ = z + offset[1];
+
+        const int row = worldToRow(checkZ);
+        const int col = worldToCol(checkX);
 
         if (!isWalkable(row, col))
-        {
             return false;
-        }
+
+        if (isObstacleAt(checkX, checkZ))
+            return false;
+    }
+
+    // Also prevent the player's collision radius
+    // from overlapping the edges of an obstacle.
+    for (const MazeObstacle &obstacle : obstacles)
+    {
+        const float closestX = std::clamp(
+            x,
+            obstacle.x - obstacle.halfWidth,
+            obstacle.x + obstacle.halfWidth);
+
+        const float closestZ = std::clamp(
+            z,
+            obstacle.z - obstacle.halfDepth,
+            obstacle.z + obstacle.halfDepth);
+
+        const float dx = x - closestX;
+        const float dz = z - closestZ;
+
+        if (dx * dx + dz * dz < radius * radius)
+            return false;
     }
 
     return true;
@@ -466,4 +683,8 @@ int Maze::getHeight() const
 const std::vector<std::vector<int>> &Maze::getGrid() const
 {
     return grid;
+}
+const std::vector<MazeObstacle> &Maze::getObstacles() const
+{
+    return obstacles;
 }

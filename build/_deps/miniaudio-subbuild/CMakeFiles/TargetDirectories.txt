@@ -1,3 +1,0 @@
-C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/miniaudio-subbuild/CMakeFiles/miniaudio-populate.dir
-C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/miniaudio-subbuild/CMakeFiles/ALL_BUILD.dir
-C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/_deps/miniaudio-subbuild/CMakeFiles/ZERO_CHECK.dir

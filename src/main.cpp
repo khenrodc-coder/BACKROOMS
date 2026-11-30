@@ -20,6 +20,7 @@
 #include "Maze.h"
 #include "AudioManager.h"
 #include "BackroomsEntity.h"
+#include "FurnitureModel.h"
 
 #ifndef BACKROOMS_ASSET_DIR
 #define BACKROOMS_ASSET_DIR "assets"
@@ -85,6 +86,14 @@ struct SurvivalPickup
 };
 
 std::vector<SurvivalPickup> survivalPickups;
+// STAGE 8.5 - OFFICE FURNITURE PLACEMENT
+struct FurniturePlacement
+{
+    FurnitureModel *model = nullptr;
+    glm::vec3 position{0.0f};
+    glm::vec3 scale{1.0f};
+    float rotationY = 0.0f;
+};
 int medkitCount = 0;
 int batteryCount = 0;
 bool inventoryOpen = false;
@@ -857,6 +866,11 @@ void spawnSurvivalPickups()
             if (!maze.isWalkable(row, col))
                 continue;
 
+            const auto world = maze.cellToWorld(row, col);
+
+            if (!maze.canOccupy(world.first, world.second))
+                continue;
+
             // Keep the starting cell clear so the player does not collect
             // everything immediately after starting or restarting.
             if (row == 1 && col == 1)
@@ -920,11 +934,14 @@ void spawnEscapeObjectives()
             if (!maze.isWalkable(row, col))
                 continue;
 
+            const auto world = maze.cellToWorld(row, col);
+
+            if (!maze.canOccupy(world.first, world.second))
+                continue;
+
             // Keep objectives away from the starting cell.
             if (row == 1 && col == 1)
                 continue;
-
-            const auto world = maze.cellToWorld(row, col);
 
             // Avoid placing objectives directly on survival supplies.
             bool overlapsPickup = false;
@@ -1050,6 +1067,234 @@ void spawnEscapeObjectives()
 
     std::cout << "[OBJECTIVE] Find the missing keycard.\n";
     std::cout << "[OBJECTIVE] Locate the locked emergency exit.\n";
+}
+
+// ============================================================
+// STAGE 8.5 - OFFICE FURNITURE FOOTPRINT VALIDATION
+// ============================================================
+
+bool isFurnitureFootprintClear(
+    float centerX,
+    float centerZ,
+    float halfWidth,
+    float halfDepth,
+    float rotationY)
+{
+    const float radians = glm::radians(rotationY);
+
+    const float cosine = std::cos(radians);
+    const float sine = std::sin(radians);
+
+    for (float localX = -halfWidth;
+         localX <= halfWidth + 0.001f;
+         localX += 0.5f)
+    {
+        for (float localZ = -halfDepth;
+             localZ <= halfDepth + 0.001f;
+             localZ += 0.5f)
+        {
+            const float worldX =
+                centerX + localX * cosine + localZ * sine;
+
+            const float worldZ =
+                centerZ - localX * sine + localZ * cosine;
+
+            if (!maze.canOccupy(worldX, worldZ))
+                return false;
+        }
+    }
+
+    return true;
+}
+
+// ============================================================
+// STAGE 8.5 - KEEP FURNITURE AWAY FROM GAMEPLAY OBJECTS
+// ============================================================
+
+bool isFurnitureLocationSafe(
+    const glm::vec3 &position,
+    float minimumDistance)
+{
+    const float minimumDistanceSquared =
+        minimumDistance * minimumDistance;
+
+    auto tooClose = [&](const glm::vec3 &other)
+    {
+        const float dx = position.x - other.x;
+        const float dz = position.z - other.z;
+
+        return dx * dx + dz * dz <
+               minimumDistanceSquared;
+    };
+
+    if (tooClose(cameraPosition))
+        return false;
+
+    if (backroomsEntity.isActive() &&
+        tooClose(backroomsEntity.getPosition()))
+    {
+        return false;
+    }
+
+    for (const SurvivalPickup &pickup : survivalPickups)
+    {
+        if (!pickup.collected && tooClose(pickup.position))
+            return false;
+    }
+
+    if (tooClose(keycardPosition))
+        return false;
+
+    if (tooClose(exitPosition))
+        return false;
+
+    return true;
+}
+
+// ============================================================
+// STAGE 8.5 - PLACE ONE COMPLETE OFFICE WORKSTATION
+// ============================================================
+
+bool placeOfficeWorkstation(
+    FurnitureModel &desk,
+    FurnitureModel &cabinet,
+    FurnitureModel &chair,
+    std::vector<FurniturePlacement> &placements)
+{
+    placements.clear();
+
+    if (!desk.isLoaded() ||
+        !cabinet.isLoaded() ||
+        !chair.isLoaded())
+    {
+        std::cout
+            << "[FURNITURE WARNING] "
+            << "One or more furniture models are unavailable."
+            << std::endl;
+
+        return false;
+    }
+
+    std::vector<std::pair<int, int>> candidates;
+
+    for (int row = 3; row < maze.getHeight() - 3; ++row)
+    {
+        for (int col = 3; col < maze.getWidth() - 3; ++col)
+        {
+            if (!maze.isWalkable(row, col))
+                continue;
+
+            const auto world = maze.cellToWorld(row, col);
+
+            if (maze.canOccupy(world.first, world.second))
+                candidates.emplace_back(row, col);
+        }
+    }
+
+    std::shuffle(
+        candidates.begin(),
+        candidates.end(),
+        horrorRandomGenerator);
+
+    for (const auto &cell : candidates)
+    {
+        const auto world = maze.cellToWorld(
+            cell.first,
+            cell.second);
+
+        const float deskX = world.first;
+        const float deskZ = world.second;
+
+        // Try both workstation orientations.
+        for (float rotation : {0.0f, 90.0f})
+        {
+            const float radians = glm::radians(rotation);
+
+            const float cosine = std::cos(radians);
+            const float sine = std::sin(radians);
+
+            // Chair behind the desk.
+            const float chairX =
+                deskX + 0.0f * cosine + 2.0f * sine;
+
+            const float chairZ =
+                deskZ - 0.0f * sine + 2.0f * cosine;
+
+            // Filing cabinet beside the desk.
+            const float cabinetX =
+                deskX + 4.0f * cosine - 0.15f * sine;
+
+            const float cabinetZ =
+                deskZ - 4.0f * sine - 0.15f * cosine;
+
+            const glm::vec3 deskPosition(deskX, 0.0f, deskZ);
+            const glm::vec3 chairPosition(chairX, 0.0f, chairZ);
+            const glm::vec3 cabinetPosition(
+                cabinetX, 0.0f, cabinetZ);
+
+            // Keep the workstation away from important locations.
+            if (!isFurnitureLocationSafe(deskPosition, 4.5f) ||
+                !isFurnitureLocationSafe(chairPosition, 2.5f) ||
+                !isFurnitureLocationSafe(cabinetPosition, 2.5f))
+            {
+                continue;
+            }
+
+            // Validate each complete furniture footprint.
+            if (!isFurnitureFootprintClear(
+                    deskX, deskZ, 3.5f, 1.1f, rotation))
+            {
+                continue;
+            }
+
+            if (!isFurnitureFootprintClear(
+                    chairX, chairZ, 0.55f, 0.55f, rotation))
+            {
+                continue;
+            }
+
+            if (!isFurnitureFootprintClear(
+                    cabinetX, cabinetZ, 0.45f, 0.65f, rotation))
+            {
+                continue;
+            }
+
+            // All three pieces fit. Save their positions.
+            placements.push_back({&desk,
+                                  deskPosition,
+                                  glm::vec3(1.0f),
+                                  rotation});
+
+            placements.push_back({&chair,
+                                  chairPosition,
+                                  glm::vec3(1.0f),
+                                  rotation});
+
+            placements.push_back({&cabinet,
+                                  cabinetPosition,
+                                  glm::vec3(1.0f),
+                                  rotation});
+
+            std::cout
+                << "[FURNITURE] Office workstation placed."
+                << std::endl;
+
+            std::cout
+                << "[FURNITURE] Position: "
+                << deskX << ", " << deskZ
+                << " | Rotation: " << rotation
+                << std::endl;
+
+            return true;
+        }
+    }
+
+    std::cout
+        << "[FURNITURE WARNING] "
+        << "No suitable open area found for the workstation."
+        << std::endl;
+
+    return false;
 }
 
 int findNearbyPickup()
@@ -1551,6 +1796,54 @@ void renderRoom(
                     2);
             }
         }
+    }
+
+    // ========================================================
+    // RENDER ABANDONED OFFICE SUPPORT COLUMNS
+    // ========================================================
+
+    for (const MazeObstacle &obstacle : maze.getObstacles())
+    {
+        const float dx = obstacle.x - cameraPosition.x;
+        const float dz = obstacle.z - cameraPosition.z;
+
+        const float distanceSquared =
+            dx * dx + dz * dz;
+
+        if (distanceSquared > RENDER_DISTANCE_SQUARED)
+            continue;
+
+        const glm::vec3 columnCenter(
+            obstacle.x,
+            obstacle.height * 0.5f,
+            obstacle.z);
+
+        const float boundingRadius =
+            glm::length(
+                glm::vec2(
+                    obstacle.halfWidth,
+                    obstacle.halfDepth)) +
+            obstacle.height * 0.5f;
+
+        if (!isSphereVisible(
+                frustumPlanes,
+                columnCenter,
+                boundingRadius))
+        {
+            continue;
+        }
+
+        drawCube(
+            shader,
+            columnCenter,
+            {obstacle.halfWidth * 2.0f,
+             obstacle.height,
+             obstacle.halfDepth * 2.0f},
+            {1.0f, 1.0f, 1.0f},
+            wallpaperTexture,
+            {2.0f, obstacle.height},
+            false,
+            2);
     }
 }
 void setupCeilingLights(unsigned int shader)
@@ -3378,6 +3671,60 @@ int main()
         // Load environment textures once.
         loadEnvironmentTextures();
 
+        // STAGE 8.1 - OFFICE FURNITURE MODELS
+        FurnitureModel officeDesk;
+        FurnitureModel officeCabinet;
+        FurnitureModel officeChair;
+
+        std::cout << "[FURNITURE] Loading office furniture..." << std::endl;
+
+        const std::string furnitureDirectory =
+            std::string(BACKROOMS_ASSET_DIR) + "/models/office/";
+
+        const bool deskLoaded = officeDesk.load(
+            furnitureDirectory + "office-executive-desk-kit.glb",
+            {"DP_*", "FT_*", "LR_*"});
+
+        const bool cabinetLoaded = officeCabinet.load(
+            furnitureDirectory + "office-filing-cabinet-kit.glb",
+            {"V4_*"});
+
+        const bool chairLoaded = officeChair.load(
+            furnitureDirectory + "office-oa-chair-kit.glb",
+            {"HB_*"});
+
+        std::cout
+            << "[FURNITURE] Desk: " << (deskLoaded ? "OK" : "FAILED")
+            << " | Cabinet: " << (cabinetLoaded ? "OK" : "FAILED")
+            << " | Chair: " << (chairLoaded ? "OK" : "FAILED")
+            << std::endl;
+
+        // STAGE 8.2 - CHECK FURNITURE MODEL ORIGINS
+
+        std::cout << "[FURNITURE] Desk bounds: "
+                  << officeDesk.getBoundsMin().x << ", "
+                  << officeDesk.getBoundsMin().y << ", "
+                  << officeDesk.getBoundsMin().z << " | "
+                  << officeDesk.getBoundsMax().x << ", "
+                  << officeDesk.getBoundsMax().y << ", "
+                  << officeDesk.getBoundsMax().z << std::endl;
+
+        std::cout << "[FURNITURE] Cabinet bounds: "
+                  << officeCabinet.getBoundsMin().x << ", "
+                  << officeCabinet.getBoundsMin().y << ", "
+                  << officeCabinet.getBoundsMin().z << " | "
+                  << officeCabinet.getBoundsMax().x << ", "
+                  << officeCabinet.getBoundsMax().y << ", "
+                  << officeCabinet.getBoundsMax().z << std::endl;
+
+        std::cout << "[FURNITURE] Chair bounds: "
+                  << officeChair.getBoundsMin().x << ", "
+                  << officeChair.getBoundsMin().y << ", "
+                  << officeChair.getBoundsMin().z << " | "
+                  << officeChair.getBoundsMax().x << ", "
+                  << officeChair.getBoundsMax().y << ", "
+                  << officeChair.getBoundsMax().z << std::endl;
+
         // Generate procedural maze.
         maze.generate();
 
@@ -3405,6 +3752,15 @@ int main()
         {
             std::cout << "[ENTITY WARNING] Could not find a spawn location.\n";
         }
+
+        // STAGE 8.5 - FIND A SAFE OFFICE WORKSTATION LOCATION
+        std::vector<FurniturePlacement> officeFurniture;
+
+        placeOfficeWorkstation(
+            officeDesk,
+            officeCabinet,
+            officeChair,
+            officeFurniture);
 
         std::cout
             << "Procedural maze generated: "
@@ -3791,6 +4147,20 @@ int main()
                 flashlightEnabled ? 1 : 0);
 
             renderRoom(shader, frustumPlanes);
+
+            // STAGE 8.5 - RENDER OFFICE FURNITURE
+            for (const FurniturePlacement &furniture : officeFurniture)
+            {
+                if (furniture.model != nullptr)
+                {
+                    furniture.model->draw(
+                        shader,
+                        furniture.position,
+                        furniture.scale,
+                        furniture.rotationY);
+                }
+            }
+
             renderSurvivalPickups(shader);
             renderEscapeObjectives(shader);
             renderBackroomsEntity(shader);
@@ -3917,6 +4287,11 @@ int main()
 
         glDeleteVertexArrays(1, &hudVAO);
         glDeleteBuffers(1, &hudVBO);
+
+        // STAGE 8.1 - RELEASE OFFICE FURNITURE GPU RESOURCES
+        officeDesk.unload();
+        officeCabinet.unload();
+        officeChair.unload();
 
         audio.shutdown();
         glfwDestroyWindow(window);

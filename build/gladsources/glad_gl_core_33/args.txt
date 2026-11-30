@@ -1,1 +1,0 @@
---out-path C:/Users/Khen/OneDrive/Desktop/BACKROOMS/build/gladsources/glad_gl_core_33 --api gl:core=3.3 --reproducible c 

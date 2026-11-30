@@ -128,6 +128,15 @@ bool BackroomsEntity::initialize(
             if (!maze.isWalkable(row, col))
                 continue;
 
+            const auto candidatePosition = maze.cellToWorld(row, col);
+
+            if (!maze.canOccupy(
+                    candidatePosition.first,
+                    candidatePosition.second))
+            {
+                continue;
+            }
+
             const int manhattanDistance =
                 std::abs(row - playerRow) + std::abs(col - playerCol);
 
@@ -142,8 +151,17 @@ bool BackroomsEntity::initialize(
         {
             for (int col = 1; col < maze.getWidth() - 1; ++col)
             {
-                if (maze.isWalkable(row, col))
+                if (!maze.isWalkable(row, col))
+                    continue;
+
+                const auto candidatePosition = maze.cellToWorld(row, col);
+
+                if (maze.canOccupy(
+                        candidatePosition.first,
+                        candidatePosition.second))
+                {
                     spawnCells.push_back({row, col});
+                }
             }
         }
     }
@@ -178,6 +196,36 @@ bool BackroomsEntity::hasLineOfSight(
 
     int targetRow = maze.worldToRow(targetPosition.z);
     int targetCol = maze.worldToCol(targetPosition.x);
+
+    // Check whether a support column blocks the enemy's vision.
+    const float rayStartX = position.x;
+    const float rayStartZ = position.z;
+
+    const float rayEndX = targetPosition.x;
+    const float rayEndZ = targetPosition.z;
+
+    const float rayX = rayEndX - rayStartX;
+    const float rayZ = rayEndZ - rayStartZ;
+
+    const float rayLength = std::sqrt(
+        rayX * rayX + rayZ * rayZ);
+
+    const int raySteps = std::max(
+        1,
+        static_cast<int>(std::ceil(rayLength / 0.20f)));
+
+    for (int i = 1; i < raySteps; ++i)
+    {
+        const float t =
+            static_cast<float>(i) /
+            static_cast<float>(raySteps);
+
+        const float sampleX = rayStartX + rayX * t;
+        const float sampleZ = rayStartZ + rayZ * t;
+
+        if (maze.isObstacleAt(sampleX, sampleZ))
+            return false;
+    }
 
     int deltaRow = std::abs(targetRow - startRow);
     int deltaCol = std::abs(targetCol - startCol);
@@ -235,6 +283,20 @@ bool BackroomsEntity::findPath(
         return false;
     }
 
+    // Convert navigation cells into world positions.
+    const auto startPosition =
+        maze.cellToWorld(startRow, startCol);
+
+    const auto targetPosition =
+        maze.cellToWorld(targetRow, targetCol);
+
+    // Both endpoints must be physically accessible.
+    if (!maze.canOccupy(startPosition.first, startPosition.second) ||
+        !maze.canOccupy(targetPosition.first, targetPosition.second))
+    {
+        return false;
+    }
+
     using Cell = std::pair<int, int>;
 
     std::vector<std::vector<Cell>> parent(
@@ -264,6 +326,13 @@ bool BackroomsEntity::findPath(
             const int nextCol = current.second + direction[1];
 
             if (!maze.isWalkable(nextRow, nextCol))
+                continue;
+
+            // Prevent the enemy from planning a route through columns.
+            const auto nextPosition =
+                maze.cellToWorld(nextRow, nextCol);
+
+            if (!maze.canOccupy(nextPosition.first, nextPosition.second))
                 continue;
 
             if (parent[nextRow][nextCol].first != -1)

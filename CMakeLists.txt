@@ -59,6 +59,21 @@ if(NOT miniaudio_POPULATED)
     FetchContent_Populate(miniaudio)
 endif()
 
+# ASSIMP - GLB / GLTF 3D MODEL IMPORTER
+set(ASSIMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_ASSIMP_TOOLS OFF CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_SAMPLES OFF CACHE BOOL "" FORCE)
+set(ASSIMP_INSTALL OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    assimp
+    GIT_REPOSITORY https://github.com/assimp/assimp.git
+    GIT_TAG v5.4.3
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_MakeAvailable(assimp)
+
 # OpenGL
 find_package(OpenGL REQUIRED)
 
@@ -68,6 +83,7 @@ add_executable(BACKROOMS
     src/Maze.cpp
     src/AudioManager.cpp
     src/BackroomsEntity.cpp
+    src/FurnitureModel.cpp
 )
 
 target_link_libraries(BACKROOMS
@@ -76,12 +92,14 @@ target_link_libraries(BACKROOMS
     glad_gl_core_33
     glm::glm
     OpenGL::GL
+    assimp::assimp
 )
 
 target_include_directories(BACKROOMS
     PRIVATE
     include
     ${miniaudio_SOURCE_DIR}
+    ${assimp_SOURCE_DIR}/contrib/stb
 )
 
 target_compile_definitions(BACKROOMS
