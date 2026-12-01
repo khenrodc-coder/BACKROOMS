@@ -84,6 +84,7 @@ add_executable(BACKROOMS
     src/AudioManager.cpp
     src/BackroomsEntity.cpp
     src/FurnitureModel.cpp
+    src/AnimatedModel.cpp
 )
 
 target_link_libraries(BACKROOMS

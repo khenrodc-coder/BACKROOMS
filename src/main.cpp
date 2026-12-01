@@ -21,6 +21,7 @@
 #include "AudioManager.h"
 #include "BackroomsEntity.h"
 #include "FurnitureModel.h"
+#include "AnimatedModel.h"
 
 #ifndef BACKROOMS_ASSET_DIR
 #define BACKROOMS_ASSET_DIR "assets"
@@ -58,6 +59,7 @@ GLFWwindow *window = nullptr;
 Maze maze;
 BackroomsEntity backroomsEntity;
 FurnitureModel entityVisualModel;
+AnimatedModel animatedKittyModel;
 float playerHealth = 100.0f;
 float playerStamina = 100.0f;
 const float MAX_PLAYER_HEALTH = 100.0f;
@@ -158,6 +160,11 @@ float psychologicalTension = 0.0f;
 // ============================================================
 
 bool wasEnemyChasing = false;
+
+// STAGE 9.6 - ANIMATED KITTY STATE
+float kittyAttackTimer = 0.0f;
+float kittyYellTimer = 0.0f;
+std::string kittyCurrentAnimation = "Zombie Idle";
 
 unsigned int hudVAO = 0;
 unsigned int hudVBO = 0;
@@ -507,6 +514,54 @@ unsigned int createShaderProgram()
 
         throw std::runtime_error(
             std::string("Shader linking failed:\n") + infoLog);
+    }
+
+    return program;
+}
+
+unsigned int createAnimatedShaderProgram()
+{
+    std::string vertexSource = loadFile(
+        std::string(BACKROOMS_ASSET_DIR) +
+        "/shaders/animated.vert");
+
+    std::string fragmentSource = loadFile(
+        std::string(BACKROOMS_ASSET_DIR) +
+        "/shaders/basic.frag");
+
+    unsigned int vertexShader =
+        compileShader(GL_VERTEX_SHADER, vertexSource);
+
+    unsigned int fragmentShader =
+        compileShader(GL_FRAGMENT_SHADER, fragmentSource);
+
+    unsigned int program = glCreateProgram();
+
+    glAttachShader(program, vertexShader);
+    glAttachShader(program, fragmentShader);
+
+    glLinkProgram(program);
+
+    int success = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &success);
+
+    glDeleteShader(vertexShader);
+    glDeleteShader(fragmentShader);
+
+    if (!success)
+    {
+        char infoLog[2048];
+
+        glGetProgramInfoLog(
+            program,
+            sizeof(infoLog),
+            nullptr,
+            infoLog);
+
+        glDeleteProgram(program);
+
+        throw std::runtime_error(
+            std::string("Animated shader linking failed:\n") + infoLog);
     }
 
     return program;
@@ -2153,6 +2208,9 @@ void restartGame()
     damageFlashTimer = 0.0f;
     psychologicalTension = 0.0f;
     wasEnemyChasing = false;
+    kittyAttackTimer = 0.0f;
+    kittyYellTimer = 0.0f;
+    kittyCurrentAnimation = "Zombie Idle";
 
     // Start a fresh survival run with full flashlight charge and empty inventory.
     medkitCount = 0;
@@ -2491,45 +2549,56 @@ void processInput(float deltaTime)
 // ============================================================
 
 // STAGE 9.1 - IMPORTED KITTY BACKROOMS ENTITY
-void renderBackroomsEntity(unsigned int shader)
+void renderBackroomsEntity(unsigned int shader, unsigned int animatedShader)
 {
-    if (!backroomsEntity.isActive() ||
-        !entityVisualModel.isLoaded())
-    {
+    if (!backroomsEntity.isActive())
         return;
-    }
 
     const glm::vec3 p = backroomsEntity.getPosition();
     const glm::vec3 forward = backroomsEntity.getForward();
 
-    // Preserve the entity's current movement direction.
     const float rotationY = glm::degrees(
         std::atan2(forward.x, forward.z));
 
-    // Scale the imported model to approximately 2.18 units tall.
-    // Taller, imposing entity while preserving its original width.
     const glm::vec3 modelScale(
-        1.15f, // Width
-        1.50f, // Height
-        1.10f  // Depth
+        1.15f,
+        1.50f,
+        1.10f
     );
 
-    // Keep the bottom of the model aligned with the ground.
-    const float groundOffset =
-        -entityVisualModel.getBoundsMin().y * modelScale.y;
+    if (animatedKittyModel.isLoaded())
+    {
+        const float groundOffset =
+            -animatedKittyModel.getBoundsMinY() * modelScale.y;
 
-    const glm::vec3 renderPosition(
-        p.x,
-        p.y + groundOffset,
-        p.z);
+        const glm::vec3 renderPosition(
+            p.x,
+            p.y + groundOffset,
+            p.z);
 
-    entityVisualModel.draw(
-        shader,
-        renderPosition,
-        modelScale,
-        rotationY);
+        animatedKittyModel.draw(
+            animatedShader,
+            renderPosition,
+            modelScale,
+            rotationY);
+    }
+    else if (entityVisualModel.isLoaded())
+    {
+        const float groundOffset =
+            -entityVisualModel.getBoundsMin().y * modelScale.y;
+
+        const glm::vec3 renderPosition(
+            p.x,
+            p.y + groundOffset,
+            p.z);
+
+        entityVisualModel.draw(
+            shader,
+            renderPosition,
+            modelScale,
+            rotationY);
+    }
 }
-
 void renderHorrorSilhouette(unsigned int shader)
 {
     if (!horrorSilhouetteActive || silhouetteTimer <= 0.0f)
@@ -3757,6 +3826,7 @@ int main()
         glDisable(GL_CULL_FACE);
 
         unsigned int shader = createShaderProgram();
+        unsigned int animatedShader = createAnimatedShaderProgram();
         AudioManager audio;
 
         audio.initialize(
@@ -3830,6 +3900,19 @@ int main()
                 << std::endl;
         }
 
+        // STAGE 9.5 - LOAD ANIMATED KITTY MODEL
+        const std::string animatedKittyPath =
+            std::string(BACKROOMS_ASSET_DIR) +
+            "/models/entities/kitty_animated.glb";
+
+        const bool animatedKittyLoaded =
+            animatedKittyModel.load(animatedKittyPath);
+
+        std::cout
+            << "[ANIMATED KITTY] "
+            << (animatedKittyLoaded ? "OK" : "FAILED")
+            << std::endl;
+
         const bool deskLoaded = officeDesk.load(
             furnitureDirectory + "office-executive-desk-kit.glb",
             {"LR_*"});
@@ -3889,6 +3972,7 @@ int main()
 
         // Initialize local fluorescent light sources.
         setupCeilingLights(shader);
+        setupCeilingLights(animatedShader);
 
         auto spawn = maze.cellToWorld(1, 1);
 
@@ -4070,13 +4154,17 @@ int main()
                 damageFlashTimer = std::max(
                     0.0f, damageFlashTimer - deltaTime);
 
-                if (backroomsEntity.update(
+                const bool kittyWasAttacked =
+                    backroomsEntity.update(
                         maze,
                         cameraPosition,
                         deltaTime,
                         playerIsMoving,
-                        playerIsSprinting))
+                        playerIsSprinting);
+
+                if (kittyWasAttacked)
                 {
+                    kittyAttackTimer = 0.8f;
                     playerHealth = std::max(0.0f, playerHealth - 20.0f);
                     damageFlashTimer = DAMAGE_FLASH_DURATION;
 
@@ -4102,9 +4190,45 @@ int main()
                 if (enemyIsChasing && !wasEnemyChasing && !gameOver)
                 {
                     audio.playChaseTransition();
+                    kittyYellTimer = 1.0f;
                 }
 
                 wasEnemyChasing = enemyIsChasing;
+
+                // STAGE 9.8 - KITTY ANIMATION STATE MACHINE
+                kittyAttackTimer = std::max(
+                    0.0f, kittyAttackTimer - deltaTime);
+
+                kittyYellTimer = std::max(
+                    0.0f, kittyYellTimer - deltaTime);
+
+                if (kittyAttackTimer > 0.0f)
+                {
+                    kittyCurrentAnimation = "Zombie Scratch";
+                }
+                else if (kittyYellTimer > 0.0f)
+                {
+                    kittyCurrentAnimation = "Zombie Yell";
+                }
+                else if (enemyIsChasing)
+                {
+                    kittyCurrentAnimation = "Run Anime";
+                }
+                else if (backroomsEntity.isActive())
+                {
+                    kittyCurrentAnimation = "Zombie Walk 2";
+                }
+                else
+                {
+                    kittyCurrentAnimation = "Zombie Idle";
+                }
+
+                if (animatedKittyModel.isLoaded())
+                {
+                    animatedKittyModel.update(
+                        deltaTime,
+                        kittyCurrentAnimation);
+                }
                 // ========================================================
                 // STAGE 6.1 - UPDATE PSYCHOLOGICAL TENSION
                 // ========================================================
@@ -4378,9 +4502,74 @@ int main()
                 }
             }
 
+            // STAGE 9.7 - CONFIGURE ANIMATED KITTY SCENE SHADER
+            glUseProgram(animatedShader);
+
+            glUniform1i(
+                glGetUniformLocation(animatedShader, "environmentTexture"),
+                0);
+
+            glUniform1f(
+                glGetUniformLocation(animatedShader, "roomLightIntensity"),
+                fluorescentIntensity);
+
+            glUniform1f(
+                glGetUniformLocation(animatedShader, "fluorescentTime"),
+                currentFrame);
+
+            glUniformMatrix4fv(
+                glGetUniformLocation(animatedShader, "view"),
+                1,
+                GL_FALSE,
+                glm::value_ptr(view));
+
+            glUniformMatrix4fv(
+                glGetUniformLocation(animatedShader, "projection"),
+                1,
+                GL_FALSE,
+                glm::value_ptr(projection));
+
+            glUniform3f(
+                glGetUniformLocation(animatedShader, "lightPos"),
+                0.0f, 3.8f, -5.0f);
+
+            glUniform3fv(
+                glGetUniformLocation(animatedShader, "viewPos"),
+                1,
+                glm::value_ptr(cameraPosition));
+
+            glUniform3f(
+                glGetUniformLocation(animatedShader, "fogColor"),
+                0.16f, 0.145f, 0.105f);
+
+            glUniform1f(
+                glGetUniformLocation(animatedShader, "fogStart"),
+                7.0f);
+
+            glUniform1f(
+                glGetUniformLocation(animatedShader, "fogEnd"),
+                28.0f);
+
+            glUniform1i(
+                glGetUniformLocation(animatedShader, "fogEnabled"),
+                1);
+
+            glUniform3fv(
+                glGetUniformLocation(animatedShader, "flashlightDirection"),
+                1,
+                glm::value_ptr(cameraFront));
+
+            glUniform1i(
+                glGetUniformLocation(animatedShader, "flashlightEnabled"),
+                flashlightEnabled ? 1 : 0);
+
             renderSurvivalPickups(shader);
             renderEscapeObjectives(shader);
-            renderBackroomsEntity(shader);
+            renderBackroomsEntity(shader, animatedShader);
+
+            // Restore the regular scene shader.
+            glUseProgram(shader);
+
             renderHorrorSilhouette(shader);
 
             // ========================================================
@@ -4531,3 +4720,16 @@ int main()
         return -1;
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
