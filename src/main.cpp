@@ -57,6 +57,7 @@ unsigned int VBO = 0;
 GLFWwindow *window = nullptr;
 Maze maze;
 BackroomsEntity backroomsEntity;
+FurnitureModel entityVisualModel;
 float playerHealth = 100.0f;
 float playerStamina = 100.0f;
 const float MAX_PLAYER_HEALTH = 100.0f;
@@ -86,7 +87,11 @@ struct SurvivalPickup
 };
 
 std::vector<SurvivalPickup> survivalPickups;
-// STAGE 8.5 - OFFICE FURNITURE PLACEMENT
+
+// ============================================================
+// STAGE 8.8 - GLOBAL OFFICE FURNITURE PLACEMENTS
+// ============================================================
+
 struct FurniturePlacement
 {
     FurnitureModel *model = nullptr;
@@ -94,6 +99,8 @@ struct FurniturePlacement
     glm::vec3 scale{1.0f};
     float rotationY = 0.0f;
 };
+
+std::vector<FurniturePlacement> officeFurniture;
 int medkitCount = 0;
 int batteryCount = 0;
 bool inventoryOpen = false;
@@ -780,7 +787,8 @@ void drawCube(
     unsigned int texture,
     glm::vec2 textureRepeat,
     bool emissive = false,
-    int surfaceType = 0)
+    int surfaceType = 0,
+    float rotationY = 0.0f)
 {
     // Cache uniform locations instead of looking them up
     // every time a cube is rendered.
@@ -816,6 +824,12 @@ void drawCube(
     glm::mat4 model(1.0f);
 
     model = glm::translate(model, position);
+
+    model = glm::rotate(
+        model,
+        glm::radians(rotationY),
+        glm::vec3(0.0f, 1.0f, 0.0f));
+
     model = glm::scale(model, scale);
 
     glUniformMatrix4fv(
@@ -1108,6 +1122,86 @@ bool isFurnitureFootprintClear(
 }
 
 // ============================================================
+// STAGE 8.8 - PLAYER VS OFFICE FURNITURE COLLISION
+// ============================================================
+
+bool canPlayerOccupyFurnitureSpace(float playerX, float playerZ)
+{
+    const float playerRadius = 0.35f;
+
+    for (const FurniturePlacement &furniture : officeFurniture)
+    {
+        if (furniture.model == nullptr ||
+            !furniture.model->isLoaded())
+        {
+            continue;
+        }
+
+        const glm::vec3 boundsMin =
+            furniture.model->getBoundsMin();
+
+        const glm::vec3 boundsMax =
+            furniture.model->getBoundsMax();
+
+        // Match the horizontal centering used by FurnitureModel::draw().
+        const float centerX =
+            (boundsMin.x + boundsMax.x) * 0.5f;
+
+        const float centerZ =
+            (boundsMin.z + boundsMax.z) * 0.5f;
+
+        const float halfWidth =
+            (boundsMax.x - boundsMin.x) *
+            furniture.scale.x * 0.5f;
+
+        const float halfDepth =
+            (boundsMax.z - boundsMin.z) *
+            furniture.scale.z * 0.5f;
+
+        const float radians =
+            glm::radians(furniture.rotationY);
+
+        const float cosine = std::cos(radians);
+        const float sine = std::sin(radians);
+
+        // Convert the player's position into furniture-local space.
+        const float dx = playerX - furniture.position.x;
+        const float dz = playerZ - furniture.position.z;
+
+        const float localX =
+            dx * cosine - dz * sine;
+
+        const float localZ =
+            dx * sine + dz * cosine;
+
+        // Account for the player's collision radius.
+        const float closestX =
+            std::clamp(
+                localX,
+                -halfWidth,
+                halfWidth);
+
+        const float closestZ =
+            std::clamp(
+                localZ,
+                -halfDepth,
+                halfDepth);
+
+        const float differenceX = localX - closestX;
+        const float differenceZ = localZ - closestZ;
+
+        if (differenceX * differenceX +
+                differenceZ * differenceZ <
+            playerRadius * playerRadius)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// ============================================================
 // STAGE 8.5 - KEEP FURNITURE AWAY FROM GAMEPLAY OBJECTS
 // ============================================================
 
@@ -1142,11 +1236,15 @@ bool isFurnitureLocationSafe(
             return false;
     }
 
-    if (tooClose(keycardPosition))
-        return false;
-
     if (tooClose(exitPosition))
         return false;
+
+    // Keep new furniture away from previously placed furniture.
+    for (const FurniturePlacement &furniture : officeFurniture)
+    {
+        if (tooClose(furniture.position))
+            return false;
+    }
 
     return true;
 }
@@ -1195,9 +1293,12 @@ bool placeOfficeWorkstation(
         candidates.begin(),
         candidates.end(),
         horrorRandomGenerator);
-
+    // Place a maximum of three complete workstations.
     for (const auto &cell : candidates)
     {
+        if (placements.size() >= 9)
+            break;
+
         const auto world = maze.cellToWorld(
             cell.first,
             cell.second);
@@ -1213,19 +1314,19 @@ bool placeOfficeWorkstation(
             const float cosine = std::cos(radians);
             const float sine = std::sin(radians);
 
-            // Chair behind the desk.
+            // Chair tucked underneath the desk.
             const float chairX =
-                deskX + 0.0f * cosine + 2.0f * sine;
+                deskX + 0.0f * cosine + 0.10f * sine;
 
             const float chairZ =
-                deskZ - 0.0f * sine + 2.0f * cosine;
+                deskZ - 0.0f * sine + 0.10f * cosine;
 
             // Filing cabinet beside the desk.
             const float cabinetX =
-                deskX + 4.0f * cosine - 0.15f * sine;
+                deskX + 1.45f * cosine - 0.15f * sine;
 
             const float cabinetZ =
-                deskZ - 4.0f * sine - 0.15f * cosine;
+                deskZ - 1.45f * sine - 0.15f * cosine;
 
             const glm::vec3 deskPosition(deskX, 0.0f, deskZ);
             const glm::vec3 chairPosition(chairX, 0.0f, chairZ);
@@ -1240,9 +1341,8 @@ bool placeOfficeWorkstation(
                 continue;
             }
 
-            // Validate each complete furniture footprint.
             if (!isFurnitureFootprintClear(
-                    deskX, deskZ, 3.5f, 1.1f, rotation))
+                    deskX, deskZ, 1.05f, 1.05f, rotation))
             {
                 continue;
             }
@@ -1285,16 +1385,26 @@ bool placeOfficeWorkstation(
                 << " | Rotation: " << rotation
                 << std::endl;
 
-            return true;
+            break;
         }
     }
 
+    if (placements.empty())
+    {
+        std::cout
+            << "[FURNITURE WARNING] "
+            << "No suitable open area found for a workstation."
+            << std::endl;
+
+        return false;
+    }
+
     std::cout
-        << "[FURNITURE WARNING] "
-        << "No suitable open area found for the workstation."
+        << "[FURNITURE] Total workstations placed: "
+        << placements.size() / 3
         << std::endl;
 
-    return false;
+    return true;
 }
 
 int findNearbyPickup()
@@ -1833,17 +1943,27 @@ void renderRoom(
             continue;
         }
 
+        const bool isSupportColumn =
+            obstacle.halfWidth > 0.25f &&
+            obstacle.halfDepth > 0.25f &&
+            obstacle.height > 3.0f;
+
+        const glm::vec3 obstacleTint =
+            isSupportColumn
+                ? glm::vec3(0.72f, 0.70f, 0.64f)
+                : glm::vec3(1.0f, 1.0f, 1.0f);
+
         drawCube(
             shader,
             columnCenter,
             {obstacle.halfWidth * 2.0f,
              obstacle.height,
              obstacle.halfDepth * 2.0f},
-            {1.0f, 1.0f, 1.0f},
+            obstacleTint,
             wallpaperTexture,
             {2.0f, obstacle.height},
             false,
-            2);
+            isSupportColumn ? 4 : 2);
     }
 }
 void setupCeilingLights(unsigned int shader)
@@ -2340,11 +2460,23 @@ void processInput(float deltaTime)
         movement = glm::normalize(movement);
         glm::vec3 nextPosition = cameraPosition + movement * velocity;
 
-        if (maze.canOccupy(nextPosition.x, cameraPosition.z))
+        // Check maze walls and office furniture before moving on the X axis.
+        if (maze.canOccupy(nextPosition.x, cameraPosition.z) &&
+            canPlayerOccupyFurnitureSpace(
+                nextPosition.x,
+                cameraPosition.z))
+        {
             cameraPosition.x = nextPosition.x;
+        }
 
-        if (maze.canOccupy(cameraPosition.x, nextPosition.z))
+        // Check maze walls and office furniture before moving on the Z axis.
+        if (maze.canOccupy(cameraPosition.x, nextPosition.z) &&
+            canPlayerOccupyFurnitureSpace(
+                cameraPosition.x,
+                nextPosition.z))
+        {
             cameraPosition.z = nextPosition.z;
+        }
 
         // Only count movement if the player actually changed position.
         playerIsMoving =
@@ -2358,59 +2490,44 @@ void processInput(float deltaTime)
 // BACKROOMS ENTITY RENDERING
 // ============================================================
 
+// STAGE 9.1 - IMPORTED KITTY BACKROOMS ENTITY
 void renderBackroomsEntity(unsigned int shader)
 {
-    if (!backroomsEntity.isActive())
+    if (!backroomsEntity.isActive() ||
+        !entityVisualModel.isLoaded())
+    {
         return;
+    }
 
     const glm::vec3 p = backroomsEntity.getPosition();
     const glm::vec3 forward = backroomsEntity.getForward();
-    const glm::vec3 right = glm::normalize(
-        glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));
 
-    const glm::vec3 bodyColor(0.035f, 0.025f, 0.025f);
-    const glm::vec2 uv(1.0f, 1.0f);
+    // Preserve the entity's current movement direction.
+    const float rotationY = glm::degrees(
+        std::atan2(forward.x, forward.z));
 
-    // Torso and head.
-    drawCube(shader, p + glm::vec3(0.0f, 1.25f, 0.0f),
-             {0.62f, 1.15f, 0.38f}, bodyColor,
-             wallpaperTexture, uv);
+    // Scale the imported model to approximately 2.18 units tall.
+    // Taller, imposing entity while preserving its original width.
+    const glm::vec3 modelScale(
+        1.15f, // Width
+        1.50f, // Height
+        1.10f  // Depth
+    );
 
-    drawCube(shader, p + glm::vec3(0.0f, 2.05f, 0.0f),
-             {0.43f, 0.48f, 0.42f}, bodyColor,
-             wallpaperTexture, uv);
+    // Keep the bottom of the model aligned with the ground.
+    const float groundOffset =
+        -entityVisualModel.getBoundsMin().y * modelScale.y;
 
-    // Arms.
-    drawCube(shader, p + glm::vec3(-0.43f, 1.30f, 0.0f),
-             {0.20f, 0.95f, 0.22f}, bodyColor,
-             wallpaperTexture, uv);
+    const glm::vec3 renderPosition(
+        p.x,
+        p.y + groundOffset,
+        p.z);
 
-    drawCube(shader, p + glm::vec3(0.43f, 1.30f, 0.0f),
-             {0.20f, 0.95f, 0.22f}, bodyColor,
-             wallpaperTexture, uv);
-
-    // Legs.
-    drawCube(shader, p + glm::vec3(-0.17f, 0.45f, 0.0f),
-             {0.23f, 0.88f, 0.25f}, bodyColor,
-             wallpaperTexture, uv);
-
-    drawCube(shader, p + glm::vec3(0.17f, 0.45f, 0.0f),
-             {0.23f, 0.88f, 0.25f}, bodyColor,
-             wallpaperTexture, uv);
-
-    // Glowing red eyes facing the entity's current direction.
-    const glm::vec3 eyeCenter =
-        p + glm::vec3(0.0f, 2.08f, 0.0f) + forward * 0.225f;
-
-    const glm::vec3 eyeColor(1.0f, 0.015f, 0.01f);
-
-    drawCube(shader, eyeCenter - right * 0.105f,
-             {0.075f, 0.065f, 0.045f}, eyeColor,
-             lightTexture, uv, true);
-
-    drawCube(shader, eyeCenter + right * 0.105f,
-             {0.075f, 0.065f, 0.045f}, eyeColor,
-             lightTexture, uv, true);
+    entityVisualModel.draw(
+        shader,
+        renderPosition,
+        modelScale,
+        rotationY);
 }
 
 void renderHorrorSilhouette(unsigned int shader)
@@ -3675,15 +3792,47 @@ int main()
         FurnitureModel officeDesk;
         FurnitureModel officeCabinet;
         FurnitureModel officeChair;
+        FurnitureModel officePaperStack;
 
         std::cout << "[FURNITURE] Loading office furniture..." << std::endl;
 
         const std::string furnitureDirectory =
             std::string(BACKROOMS_ASSET_DIR) + "/models/office/";
 
+        // STAGE 9.0 - LOAD IMPORTED ENTITY MODEL
+        const std::string entityModelPath =
+            std::string(BACKROOMS_ASSET_DIR) +
+            "/models/entities/kitty_-_backrooms_entity.glb";
+
+        const bool entityModelLoaded =
+            entityVisualModel.load(entityModelPath);
+
+        std::cout
+            << "[ENTITY MODEL] Kitty: "
+            << (entityModelLoaded ? "OK" : "FAILED")
+            << std::endl;
+
+        if (entityModelLoaded)
+        {
+            // STAGE 9.2 - APPLY KITTY'S NEAR-BLACK COLOR
+            entityVisualModel.setColorOverride(
+                glm::vec3(0.025f, 0.025f, 0.025f));
+            std::cout
+                << "[ENTITY MODEL] Dimensions: "
+                << entityVisualModel.getBoundsMax().x -
+                       entityVisualModel.getBoundsMin().x
+                << " x "
+                << entityVisualModel.getBoundsMax().y -
+                       entityVisualModel.getBoundsMin().y
+                << " x "
+                << entityVisualModel.getBoundsMax().z -
+                       entityVisualModel.getBoundsMin().z
+                << std::endl;
+        }
+
         const bool deskLoaded = officeDesk.load(
             furnitureDirectory + "office-executive-desk-kit.glb",
-            {"DP_*", "FT_*", "LR_*"});
+            {"LR_*"});
 
         const bool cabinetLoaded = officeCabinet.load(
             furnitureDirectory + "office-filing-cabinet-kit.glb",
@@ -3693,10 +3842,14 @@ int main()
             furnitureDirectory + "office-oa-chair-kit.glb",
             {"HB_*"});
 
+        const bool paperStackLoaded = officePaperStack.load(
+            furnitureDirectory + "paper_stack.glb");
+
         std::cout
             << "[FURNITURE] Desk: " << (deskLoaded ? "OK" : "FAILED")
             << " | Cabinet: " << (cabinetLoaded ? "OK" : "FAILED")
             << " | Chair: " << (chairLoaded ? "OK" : "FAILED")
+            << " | Paper Stack: " << (paperStackLoaded ? "OK" : "FAILED")
             << std::endl;
 
         // STAGE 8.2 - CHECK FURNITURE MODEL ORIGINS
@@ -3754,7 +3907,7 @@ int main()
         }
 
         // STAGE 8.5 - FIND A SAFE OFFICE WORKSTATION LOCATION
-        std::vector<FurniturePlacement> officeFurniture;
+        officeFurniture.clear();
 
         placeOfficeWorkstation(
             officeDesk,
@@ -4157,6 +4310,70 @@ int main()
                         shader,
                         furniture.position,
                         furniture.scale,
+                        furniture.rotationY);
+                }
+            }
+
+            // STAGE 8.11 - REALISTIC IMPORTED PAPER STACKS
+            for (const FurniturePlacement &furniture : officeFurniture)
+            {
+                if (furniture.model != &officeDesk)
+                    continue;
+
+                const float radians =
+                    glm::radians(furniture.rotationY);
+
+                const float cosine = std::cos(radians);
+                const float sine = std::sin(radians);
+
+                const glm::vec3 paperMin =
+                    officePaperStack.getBoundsMin();
+
+                const glm::vec3 paperMax =
+                    officePaperStack.getBoundsMax();
+
+                const glm::vec3 paperDimensions =
+                    paperMax - paperMin;
+
+                const float paperScaleFactor =
+                    0.45f / std::max(
+                                paperDimensions.x,
+                                paperDimensions.z);
+
+                const glm::vec3 paperScale(
+                    paperScaleFactor,
+                    paperScaleFactor,
+                    paperScaleFactor);
+
+                // Use the actual desk model's top height.
+                const float deskTopY =
+                    officeDesk.getBoundsMax().y;
+
+                const float paperBaseY =
+                    deskTopY - paperMin.y * paperScaleFactor + 0.025f;
+
+                // Place two stacks near the center of the desktop.
+                for (int stack = 0; stack < 2; ++stack)
+                {
+                    const float localX =
+                        (stack == 0) ? -0.10f : 0.10f;
+
+                    const float localZ = 0.45f;
+
+                    const float paperX =
+                        furniture.position.x +
+                        localX * cosine +
+                        localZ * sine;
+
+                    const float paperZ =
+                        furniture.position.z -
+                        localX * sine +
+                        localZ * cosine;
+
+                    officePaperStack.draw(
+                        shader,
+                        glm::vec3(paperX, paperBaseY, paperZ),
+                        paperScale,
                         furniture.rotationY);
                 }
             }

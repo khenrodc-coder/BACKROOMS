@@ -226,6 +226,43 @@ vec3 applySurfaceWear(
         );
     }
 
+        // --------------------------------------------------------
+    // SUPPORT COLUMNS: subtle aged concrete texture
+    // --------------------------------------------------------
+
+    else if (surfaceType == 4)
+    {
+        float concreteNoise = valueNoise(
+            surfaceUV * 2.4
+        );
+
+        float fineConcrete = valueNoise(
+            surfaceUV * 8.0
+        );
+
+        float mottling =
+            concreteNoise * 0.72 +
+            fineConcrete * 0.28;
+
+        float concreteWear = smoothstep(
+            0.35,
+            0.82,
+            mottling
+        );
+
+        vec3 concreteTone = vec3(
+            0.78,
+            0.76,
+            0.71
+        );
+
+        baseColor = mix(
+            baseColor,
+            baseColor * concreteTone,
+            concreteWear * 0.22
+        );
+    }
+
     return baseColor;
 }
 

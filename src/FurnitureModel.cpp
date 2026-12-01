@@ -196,7 +196,9 @@ void FurnitureMesh::setupMesh()
     glBindVertexArray(0);
 }
 
-void FurnitureMesh::draw(unsigned int shader) const
+void FurnitureMesh::draw(
+    unsigned int shader,
+    const glm::vec3 &colorMultiplier) const
 {
     const GLint colorLocation =
         glGetUniformLocation(shader, "objectColor");
@@ -216,7 +218,7 @@ void FurnitureMesh::draw(unsigned int shader) const
     glUniform3fv(
         colorLocation,
         1,
-        glm::value_ptr(materialColor));
+        glm::value_ptr(materialColor * colorMultiplier));
 
     glUniform1i(surfaceLocation, 0);
     glUniform1i(emissiveLocation, 0);
@@ -639,9 +641,13 @@ void FurnitureModel::draw(
         1,
         GL_FALSE,
         glm::value_ptr(model));
+    const glm::vec3 multiplier =
+        useColorOverride
+            ? colorOverride
+            : glm::vec3(1.0f);
 
     for (const FurnitureMesh &mesh : meshes)
-        mesh.draw(shader);
+        mesh.draw(shader, multiplier);
 }
 
 bool FurnitureModel::isLoaded() const
@@ -656,4 +662,15 @@ glm::vec3 FurnitureModel::getBoundsMin() const
 glm::vec3 FurnitureModel::getBoundsMax() const
 {
     return boundsMax;
+}
+void FurnitureModel::setColorOverride(const glm::vec3 &color)
+{
+    colorOverride = glm::clamp(color, glm::vec3(0.0f), glm::vec3(1.0f));
+    useColorOverride = true;
+}
+
+void FurnitureModel::clearColorOverride()
+{
+    colorOverride = glm::vec3(1.0f);
+    useColorOverride = false;
 }

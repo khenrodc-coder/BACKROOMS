@@ -46,7 +46,9 @@ struct FurnitureMesh
     FurnitureMesh(FurnitureMesh &&other) noexcept;
     FurnitureMesh &operator=(FurnitureMesh &&other) noexcept;
 
-    void draw(unsigned int shader) const;
+    void draw(
+        unsigned int shader,
+        const glm::vec3 &colorMultiplier = glm::vec3(1.0f)) const;
 
 private:
     void setupMesh();
@@ -76,6 +78,10 @@ public:
     glm::vec3 getBoundsMin() const;
     glm::vec3 getBoundsMax() const;
 
+    // Optional model-wide color override.
+    void setColorOverride(const glm::vec3 &color);
+    void clearColorOverride();
+
 private:
     std::vector<FurnitureMesh> meshes;
     std::vector<std::string> selectedMeshNames;
@@ -85,6 +91,9 @@ private:
     glm::vec3 boundsMin{0.0f};
     glm::vec3 boundsMax{0.0f};
     bool hasBounds = false;
+
+    glm::vec3 colorOverride{1.0f};
+    bool useColorOverride = false;
 
     void processNode(
         void *node,
