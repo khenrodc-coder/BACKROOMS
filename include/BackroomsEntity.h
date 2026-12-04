@@ -61,6 +61,7 @@ private:
     std::size_t pathIndex = 0;
 
     float pathRefreshTimer = 0.0f;
+    float patrolPauseTimer = 0.0f;
     float attackCooldown = 0.0f;
 
     bool hasLineOfSight(
