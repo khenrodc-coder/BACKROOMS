@@ -16,6 +16,7 @@
 #include <limits>
 #include <unordered_map>
 #include <vector>
+#include <utility>
 
 namespace
 {
@@ -26,6 +27,7 @@ namespace
         glm::vec2 uv{0.0f};
         glm::ivec4 boneIds{-1};
         glm::vec4 weights{0.0f};
+        float skinRegion = 0.0f;
     };
 
     struct Mesh
@@ -36,6 +38,7 @@ namespace
         GLsizei indexCount = 0;
         GLuint texture = 0;
         glm::vec3 materialColor{1.0f};
+        std::vector<Vertex> vertices;
     };
 
     struct BoneInfo
@@ -214,7 +217,7 @@ namespace
         case EntityAnimation::Walk:       return "Walk";
         case EntityAnimation::Run:        return "Run";
         case EntityAnimation::Attack:     return "Attack";
-        case EntityAnimation::LookAround: return "LookAround";
+        case EntityAnimation::LookAround: return "Look Around";
         }
 
         return "Idle";
@@ -233,8 +236,10 @@ struct AnimatedModel::Impl
     std::unordered_map<std::string, const aiNode *> nodes;
     std::unordered_map<std::string, GLuint> embeddedTextures;
     std::unordered_map<std::string, const aiNodeAnim *> animationChannels;
+    std::unordered_map<std::string, const aiNodeAnim *> previousAnimationChannels;
 
     std::array<glm::mat4, MAX_BONES> boneMatrices;
+    glm::vec3 animatedBoundsMin{0.0f};
     std::array<const aiAnimation *, 5> animations{};
 
     GLuint boneBuffer = 0;
@@ -249,6 +254,13 @@ struct AnimatedModel::Impl
     double animationTime = 0.0;
     bool animationLooping = true;
     bool animationPlaying = false;
+
+    EntityAnimation previousAnimation = EntityAnimation::Idle;
+    double previousAnimationTime = 0.0;
+    bool previousAnimationLooping = true;
+    float crossfadeTime = 0.0f;
+    static constexpr float CROSSFADE_DURATION = 0.20f;
+
     bool loaded = false;
 
     Impl()
@@ -411,7 +423,9 @@ struct AnimatedModel::Impl
                 &color);
         }
 
-        return glm::vec3(color.r, color.g, color.b);
+        glm::vec3 materialColor(color.r, color.g, color.b);
+
+        return materialColor;
     }
 
     bool collectBones()
@@ -527,7 +541,37 @@ struct AnimatedModel::Impl
         }
 
         for (Vertex &vertex : vertices)
+        {
             normalizeWeights(vertex);
+
+            float regionWeight = 0.0f;
+
+            for (int i = 0; i < 4; ++i)
+            {
+                const int boneId = vertex.boneIds[i];
+
+                if (boneId < 0 ||
+                    boneId >= static_cast<int>(bones.size()))
+                {
+                    continue;
+                }
+
+                const std::string &boneName =
+                    bones[static_cast<size_t>(boneId)].name;
+
+                if (boneName == "Head" ||
+                    boneName == "Hand_L" ||
+                    boneName == "Hand_R")
+                {
+                    regionWeight += vertex.weights[i];
+                }
+            }
+
+            vertex.skinRegion =
+                std::clamp(regionWeight, 0.0f, 1.0f);
+        }
+
+
 
         for (unsigned int faceIndex = 0;
              faceIndex < source->mNumFaces;
@@ -546,6 +590,7 @@ struct AnimatedModel::Impl
         mesh.indexCount = static_cast<GLsizei>(indices.size());
         mesh.texture = getMaterialTexture(source->mMaterialIndex);
         mesh.materialColor = getMaterialColor(source->mMaterialIndex);
+        mesh.vertices = vertices;
 
         glGenVertexArrays(1, &mesh.vao);
         glGenBuffers(1, &mesh.vbo);
@@ -599,6 +644,12 @@ struct AnimatedModel::Impl
             sizeof(Vertex),
             reinterpret_cast<void *>(offsetof(Vertex, weights)));
 
+        glEnableVertexAttribArray(5);
+        glVertexAttribPointer(
+            5, 1, GL_FLOAT, GL_FALSE,
+            sizeof(Vertex),
+            reinterpret_cast<void *>(offsetof(Vertex, skinRegion)));
+
         glBindVertexArray(0);
 
         meshes.push_back(mesh);
@@ -620,11 +671,13 @@ struct AnimatedModel::Impl
 
         return nullptr;
     }
-
     void evaluateNode(
         const aiNode *node,
         const aiMatrix4x4 &parentTransform,
-        double time)
+        double time,
+        double previousTime,
+        float blendFactor,
+        bool blending)
     {
         if (!node)
             return;
@@ -638,47 +691,110 @@ struct AnimatedModel::Impl
             originalRotation,
             originalPosition);
 
-        aiVector3D position = originalPosition;
-        aiVector3D scale = originalScale;
-        aiQuaternion rotation = originalRotation;
+        const std::string nodeName = node->mName.C_Str();
 
-        auto channelFound =
-            animationChannels.find(node->mName.C_Str());
+        aiVector3D currentPosition = originalPosition;
+        aiVector3D currentScale = originalScale;
+        aiQuaternion currentRotation = originalRotation;
 
-        if (channelFound != animationChannels.end())
+        aiVector3D previousPosition = originalPosition;
+        aiVector3D previousScale = originalScale;
+        aiQuaternion previousRotation = originalRotation;
+
+        auto currentFound = animationChannels.find(nodeName);
+
+        if (currentFound != animationChannels.end())
         {
-            const aiNodeAnim *channel = channelFound->second;
+            const aiNodeAnim *channel = currentFound->second;
 
-            position = interpolateVector(
+            currentPosition = interpolateVector(
                 channel->mPositionKeys,
                 channel->mNumPositionKeys,
                 time,
                 originalPosition);
 
-            rotation = interpolateQuaternion(
+            currentRotation = interpolateQuaternion(
                 channel->mRotationKeys,
                 channel->mNumRotationKeys,
                 time,
                 originalRotation);
 
-            scale = interpolateVector(
+            currentScale = interpolateVector(
                 channel->mScalingKeys,
                 channel->mNumScalingKeys,
                 time,
                 originalScale);
-
-            // The existing game controls Entity movement.
-            // Keep the rig's original root translation to avoid
-            // applying animation root motion a second time.
-            if (std::string(node->mName.C_Str()) == "root")
-                position = originalPosition;
         }
 
-        // Preserve the exact imported transform for nodes without
-        // animation channels. Only rebuild transforms that animate.
+        auto previousFound =
+            previousAnimationChannels.find(nodeName);
+
+        if (blending &&
+            previousFound != previousAnimationChannels.end())
+        {
+            const aiNodeAnim *channel = previousFound->second;
+
+            previousPosition = interpolateVector(
+                channel->mPositionKeys,
+                channel->mNumPositionKeys,
+                previousTime,
+                originalPosition);
+
+            previousRotation = interpolateQuaternion(
+                channel->mRotationKeys,
+                channel->mNumRotationKeys,
+                previousTime,
+                originalRotation);
+
+            previousScale = interpolateVector(
+                channel->mScalingKeys,
+                channel->mNumScalingKeys,
+                previousTime,
+                originalScale);
+        }
+
+        if (nodeName == "root")
+        {
+            currentPosition = originalPosition;
+            previousPosition = originalPosition;
+        }
+
+        aiVector3D position = currentPosition;
+        aiVector3D scale = currentScale;
+        aiQuaternion rotation = currentRotation;
+
+        if (blending)
+        {
+            const float factor = std::clamp(
+                blendFactor,
+                0.0f,
+                1.0f);
+
+            position =
+                previousPosition +
+                (currentPosition - previousPosition) * factor;
+
+            scale =
+                previousScale +
+                (currentScale - previousScale) * factor;
+
+            aiQuaternion blendedRotation;
+
+            aiQuaternion::Interpolate(
+                blendedRotation,
+                previousRotation,
+                currentRotation,
+                factor);
+
+            blendedRotation.Normalize();
+            rotation = blendedRotation;
+        }
+
         aiMatrix4x4 localTransform = node->mTransformation;
 
-        if (channelFound != animationChannels.end())
+        if (currentFound != animationChannels.end() ||
+            (blending &&
+             previousFound != previousAnimationChannels.end()))
         {
             localTransform = aiMatrix4x4(
                 scale,
@@ -689,7 +805,7 @@ struct AnimatedModel::Impl
         const aiMatrix4x4 globalTransform =
             parentTransform * localTransform;
 
-        auto boneFound = boneIndices.find(node->mName.C_Str());
+        auto boneFound = boneIndices.find(nodeName);
 
         if (boneFound != boneIndices.end())
         {
@@ -706,10 +822,12 @@ struct AnimatedModel::Impl
             evaluateNode(
                 node->mChildren[i],
                 globalTransform,
-                time);
+                time,
+                previousTime,
+                blendFactor,
+                blending);
         }
     }
-
     void updatePose()
     {
         if (!scene || bones.empty())
@@ -718,8 +836,12 @@ struct AnimatedModel::Impl
         for (auto &matrix : boneMatrices)
             matrix = glm::mat4(1.0f);
 
-        const aiAnimation *animation =
-            animations[static_cast<int>(currentAnimation)];
+        const int currentIndex = static_cast<int>(currentAnimation);
+
+        if (currentIndex < 0 || currentIndex >= 5)
+            return;
+
+        const aiAnimation *animation = animations[currentIndex];
 
         if (!animation)
             return;
@@ -758,10 +880,128 @@ struct AnimatedModel::Impl
             animationChannels[channel->mNodeName.C_Str()] = channel;
         }
 
+        const bool blending =
+            previousAnimation != currentAnimation &&
+            crossfadeTime < CROSSFADE_DURATION;
+
+        double previousTime = 0.0f;
+        float blendFactor = 1.0f;
+
+        previousAnimationChannels.clear();
+
+        if (blending)
+        {
+            const int previousIndex =
+                static_cast<int>(previousAnimation);
+
+            if (previousIndex >= 0 && previousIndex < 5)
+            {
+                const aiAnimation *previous =
+                    animations[previousIndex];
+
+                if (previous)
+                {
+                    const double previousTicksPerSecond =
+                        previous->mTicksPerSecond > 0.0
+                            ? previous->mTicksPerSecond
+                            : 25.0;
+
+                    const double previousDuration =
+                        previous->mDuration;
+
+                    previousTime =
+                        previousAnimationTime *
+                        previousTicksPerSecond;
+
+                    if (previousDuration > 0.0)
+                    {
+                        if (previousAnimationLooping)
+                        {
+                            previousTime = std::fmod(
+                                previousTime,
+                                previousDuration);
+
+                            if (previousTime < 0.0)
+                                previousTime += previousDuration;
+                        }
+                        else
+                        {
+                            previousTime = std::min(
+                                previousTime,
+                                previousDuration);
+                        }
+                    }
+
+                    for (unsigned int i = 0;
+                         i < previous->mNumChannels;
+                         ++i)
+                    {
+                        const aiNodeAnim *channel =
+                            previous->mChannels[i];
+
+                        previousAnimationChannels[
+                            channel->mNodeName.C_Str()] = channel;
+                    }
+
+                    blendFactor = std::clamp(
+                        crossfadeTime / CROSSFADE_DURATION,
+                        0.0f,
+                        1.0f);
+                }
+            }
+        }
+
         evaluateNode(
             scene->mRootNode,
             aiMatrix4x4(),
-            time);
+            time,
+            previousTime,
+            blendFactor,
+            blending);
+
+        animatedBoundsMin = glm::vec3(
+            std::numeric_limits<float>::max());
+
+        bool foundVertex = false;
+
+        for (const Mesh &mesh : meshes)
+        {
+            for (const Vertex &vertex : mesh.vertices)
+            {
+                glm::mat4 skinMatrix(0.0f);
+                float totalWeight = 0.0f;
+
+                for (int i = 0; i < 4; ++i)
+                {
+                    const int boneId = vertex.boneIds[i];
+                    const float weight = vertex.weights[i];
+
+                    if (boneId >= 0 &&
+                        boneId < static_cast<int>(MAX_BONES) &&
+                        weight > 0.0f)
+                    {
+                        skinMatrix += boneMatrices[boneId] * weight;
+                        totalWeight += weight;
+                    }
+                }
+
+                glm::vec3 position = vertex.position;
+
+                if (totalWeight > 0.0001f)
+                {
+                    skinMatrix /= totalWeight;
+                    position = glm::vec3(
+                        skinMatrix * glm::vec4(vertex.position, 1.0f));
+                }
+
+                animatedBoundsMin = glm::min(
+                    animatedBoundsMin, position);
+                foundVertex = true;
+            }
+        }
+
+        if (!foundVertex)
+            animatedBoundsMin = boundsMin;
     }
 
     void destroy()
@@ -862,6 +1102,31 @@ bool AnimatedModel::load(const std::string &path)
 
     impl.collectNodes(impl.scene->mRootNode);
 
+    std::cout << "\n[SLENDER ANIMATION DIAGNOSTIC]\n";
+    std::cout << "Imported nodes: " << impl.nodes.size() << "\n";
+    std::cout << "Imported bones: " << impl.bones.size() << "\n";
+
+    for (unsigned int a = 0; a < impl.scene->mNumAnimations; ++a)
+    {
+        const aiAnimation *animation = impl.scene->mAnimations[a];
+        unsigned int matched = 0;
+
+        for (unsigned int c = 0; c < animation->mNumChannels; ++c)
+        {
+            const std::string name =
+                animation->mChannels[c]->mNodeName.C_Str();
+
+            if (impl.nodes.find(name) != impl.nodes.end())
+                ++matched;
+        }
+
+        std::cout
+            << "Animation: " << animation->mName.C_Str()
+            << " | Channels: " << animation->mNumChannels
+            << " | Matched nodes: " << matched
+            << "\n";
+    }
+
     aiMatrix4x4 rootTransform = impl.scene->mRootNode->mTransformation;
     rootTransform.Inverse();
     impl.inverseRoot = rootTransform;
@@ -871,7 +1136,7 @@ bool AnimatedModel::load(const std::string &path)
         "Walk",
         "Run",
         "Attack",
-        "LookAround"
+        "Look Around"
     };
 
     for (int i = 0; i < 5; ++i)
@@ -973,10 +1238,16 @@ bool AnimatedModel::playAnimation(
         return true;
     }
 
+    impl.previousAnimation = impl.currentAnimation;
+    impl.previousAnimationTime = impl.animationTime;
+    impl.previousAnimationLooping = impl.animationLooping;
+    impl.crossfadeTime = 0.0f;
+
     impl.currentAnimation = animation;
     impl.animationTime = 0.0;
     impl.animationLooping = loop;
     impl.animationPlaying = true;
+
     impl.updatePose();
 
     return true;
@@ -989,10 +1260,12 @@ void AnimatedModel::update(float deltaTime)
 
     Impl &impl = *implementation;
 
+    const float safeDeltaTime = std::max(0.0f, deltaTime);
+
     if (impl.animationPlaying)
     {
         impl.animationTime +=
-            static_cast<double>(std::max(0.0f, deltaTime));
+            static_cast<double>(safeDeltaTime);
 
         const aiAnimation *animation =
             impl.animations[static_cast<int>(impl.currentAnimation)];
@@ -1011,6 +1284,48 @@ void AnimatedModel::update(float deltaTime)
             {
                 impl.animationTime = durationSeconds;
                 impl.animationPlaying = false;
+            }
+        }
+    }
+
+    if (impl.previousAnimation != impl.currentAnimation &&
+        impl.crossfadeTime < Impl::CROSSFADE_DURATION)
+    {
+        impl.crossfadeTime = std::min(
+            Impl::CROSSFADE_DURATION,
+            impl.crossfadeTime + safeDeltaTime);
+
+        const int previousIndex =
+            static_cast<int>(impl.previousAnimation);
+
+        if (previousIndex >= 0 && previousIndex < 5)
+        {
+            const aiAnimation *previous =
+                impl.animations[previousIndex];
+
+            if (previous)
+            {
+                const double previousTicksPerSecond =
+                    previous->mTicksPerSecond > 0.0
+                        ? previous->mTicksPerSecond
+                        : 25.0;
+
+                if (impl.previousAnimationLooping)
+                {
+                    impl.previousAnimationTime +=
+                        static_cast<double>(safeDeltaTime);
+                }
+                else
+                {
+                    const double previousDurationSeconds =
+                        previous->mDuration /
+                        previousTicksPerSecond;
+
+                    impl.previousAnimationTime = std::min(
+                        impl.previousAnimationTime +
+                            static_cast<double>(safeDeltaTime),
+                        previousDurationSeconds);
+                }
             }
         }
     }
@@ -1054,6 +1369,10 @@ void AnimatedModel::draw(
         0);
 
     glUniform1i(
+        glGetUniformLocation(shader, "entitySkinMode"),
+        1);
+
+    glUniform1i(
         glGetUniformLocation(shader, "isEmissive"),
         0);
 
@@ -1079,10 +1398,12 @@ void AnimatedModel::draw(
 
     for (const Mesh &mesh : impl.meshes)
     {
+        const glm::vec3 entityMaterialColor(1.0f);
+
         glUniform3fv(
             glGetUniformLocation(shader, "objectColor"),
             1,
-            glm::value_ptr(mesh.materialColor));
+            glm::value_ptr(entityMaterialColor));
 
         glBindTexture(GL_TEXTURE_2D, mesh.texture);
         glBindVertexArray(mesh.vao);
@@ -1097,12 +1418,23 @@ void AnimatedModel::draw(
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
+
+    glUniform1i(
+        glGetUniformLocation(shader, "entitySkinMode"),
+        0);
 }
 
 glm::vec3 AnimatedModel::getBoundsMin() const
 {
     return isLoaded()
         ? implementation->boundsMin
+        : glm::vec3(0.0f);
+}
+
+glm::vec3 AnimatedModel::getAnimatedBoundsMin() const
+{
+    return isLoaded()
+        ? implementation->animatedBoundsMin
         : glm::vec3(0.0f);
 }
 
@@ -1124,3 +1456,5 @@ EntityAnimation AnimatedModel::getCurrentAnimation() const
         ? implementation->currentAnimation
         : EntityAnimation::Idle;
 }
+
+

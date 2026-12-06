@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <memory>
 #include <string>
@@ -18,7 +18,7 @@ enum class EntityAnimation
 class AnimatedModel
 {
 public:
-    static constexpr unsigned int MAX_BONES = 66;
+    static constexpr unsigned int MAX_BONES = 80;
 
     AnimatedModel();
     ~AnimatedModel();
@@ -47,6 +47,7 @@ public:
         float rotationY = 0.0f) const;
 
     glm::vec3 getBoundsMin() const;
+    glm::vec3 getAnimatedBoundsMin() const;
     glm::vec3 getBoundsMax() const;
 
     bool isAnimationPlaying() const;
@@ -56,3 +57,4 @@ private:
     struct Impl;
     std::unique_ptr<Impl> implementation;
 };
+

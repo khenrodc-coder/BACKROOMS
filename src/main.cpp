@@ -58,8 +58,8 @@ unsigned int VBO = 0;
 GLFWwindow *window = nullptr;
 Maze maze;
 BackroomsEntity backroomsEntity;
-FurnitureModel entityVisualModel;
-AnimatedModel animatedEntityModel;
+AnimatedModel entityAnimatedModel;
+float entityModelScale = 1.0f;
 float playerHealth = 100.0f;
 float playerStamina = 100.0f;
 const float MAX_PLAYER_HEALTH = 100.0f;
@@ -2548,202 +2548,126 @@ void processInput(float deltaTime)
 // BACKROOMS ENTITY RENDERING
 // ============================================================
 
-// STAGE 9.1 - IMPORTED KITTY BACKROOMS ENTITY
 void renderBackroomsEntity(unsigned int shader)
 {
     if (!backroomsEntity.isActive() ||
-        (!entityVisualModel.isLoaded() && !animatedEntityModel.isLoaded()))
+        !entityAnimatedModel.isLoaded())
     {
         return;
     }
 
-    const glm::vec3 p = backroomsEntity.getPosition();
-    const glm::vec3 forward = backroomsEntity.getForward();
-
-    // Preserve the entity's current movement direction.
-    const float baseRotationY = glm::degrees(
-        std::atan2(forward.x, forward.z));
-    // Skeletal animation changes visuals only; AI controls position.
-    if (animatedEntityModel.isLoaded())
-    {
-        static bool animatedHasPreviousPosition = false;
-        static glm::vec3 animatedPreviousPosition(0.0f);
-        static double animatedPreviousTime = 0.0;
-        static float animatedIdleDuration = 0.0f;
-
-        const double animatedNow = glfwGetTime();
-        float animatedDeltaTime =
-            static_cast<float>(animatedNow - animatedPreviousTime);
-
-        animatedDeltaTime = std::min(
-            0.1f, std::max(0.0f, animatedDeltaTime));
-
-        animatedPreviousTime = animatedNow;
-
-        if (!animatedHasPreviousPosition)
-        {
-            animatedPreviousPosition = p;
-            animatedHasPreviousPosition = true;
-        }
-
-        const bool animatedMoving =
-            glm::distance(p, animatedPreviousPosition) > 0.001f;
-
-        animatedPreviousPosition = p;
-
-        if (animatedMoving)
-            animatedIdleDuration = 0.0f;
-        else
-            animatedIdleDuration += animatedDeltaTime;
-
-        const bool attackPlaying =
-            animatedEntityModel.getCurrentAnimation() ==
-                EntityAnimation::Attack &&
-            animatedEntityModel.isAnimationPlaying();
-
-        const bool lookAroundPlaying =
-            animatedEntityModel.getCurrentAnimation() ==
-                EntityAnimation::LookAround &&
-            animatedEntityModel.isAnimationPlaying();
-
-        if (!attackPlaying && !lookAroundPlaying)
-        {
-            EntityAnimation desiredAnimation = EntityAnimation::Idle;
-
-            if (animatedMoving)
-            {
-                desiredAnimation = backroomsEntity.isChasing()
-                    ? EntityAnimation::Run
-                    : EntityAnimation::Walk;
-            }
-            else if (animatedIdleDuration >= 7.0f)
-            {
-                desiredAnimation = EntityAnimation::LookAround;
-                animatedIdleDuration = 0.0f;
-            }
-
-            if (animatedEntityModel.getCurrentAnimation() != desiredAnimation)
-            {
-                animatedEntityModel.playAnimation(
-                    desiredAnimation,
-                    desiredAnimation != EntityAnimation::LookAround);
-            }
-        }
-
-        animatedEntityModel.update(animatedDeltaTime);
-
-        const glm::vec3 animatedScale(1.15f, 1.50f, 1.10f);
-
-        const float animatedGroundOffset =
-            -animatedEntityModel.getBoundsMin().y * animatedScale.y;
-
-        animatedEntityModel.draw(
-            shader,
-            glm::vec3(p.x, p.y + animatedGroundOffset, p.z),
-            animatedScale,
-            baseRotationY);
-
-        return;
-    }
-
-    // Static Kitty - subtle procedural breathing effect.
-    // Visual-only scaling; does not change entity position or AI.
-    const float breathingTime =
-        static_cast<float>(glfwGetTime());
-
-    const float breathingWave =
-        std::sin(breathingTime * 2.0f);
-
-    const float breathingAmount =
-        breathingWave * 0.012f;
-
-    const glm::vec3 modelScale(
-        1.15f * (1.0f - breathingAmount * 0.5f),
-        1.50f * (1.0f + breathingAmount),
-        1.10f * (1.0f - breathingAmount * 0.5f)
-    );
-
-    // Detect standing still using visual-only position sampling.
+    static double previousTime = glfwGetTime();
     static bool hasPreviousPosition = false;
     static glm::vec3 previousPosition(0.0f);
-    static double previousTime = 0.0;
     static float idleDuration = 0.0f;
-    static float swayBlend = 0.0f;
+    static float lookAroundCooldown = 0.0f;
 
     const double currentTime = glfwGetTime();
 
-    float deltaTime =
-        static_cast<float>(currentTime - previousTime);
-
-    if (deltaTime < 0.0f)
-        deltaTime = 0.0f;
-
-    if (deltaTime > 0.1f)
-        deltaTime = 0.1f;
+    float deltaTime = static_cast<float>(
+        currentTime - previousTime);
 
     previousTime = currentTime;
 
+    deltaTime = std::max(
+        0.0f,
+        std::min(deltaTime, 0.1f));
+
+    // Update skeletal animation without changing AI movement.
+    entityAnimatedModel.update(deltaTime);
+
+    const glm::vec3 position =
+        backroomsEntity.getPosition();
+
+    const glm::vec3 forward =
+        backroomsEntity.getForward();
+
+    const float baseRotationY = glm::degrees(
+        std::atan2(forward.x, forward.z));
+
     if (!hasPreviousPosition)
     {
-        previousPosition = p;
+        previousPosition = position;
         hasPreviousPosition = true;
     }
 
     const float movementDistance =
-        glm::length(p - previousPosition);
+        glm::length(position - previousPosition);
 
     const bool isMoving =
         movementDistance > 0.001f;
 
-    previousPosition = p;
+    previousPosition = position;
 
     if (isMoving)
         idleDuration = 0.0f;
     else
         idleDuration += deltaTime;
 
-    const float swayTarget =
-        idleDuration >= 0.35f ? 1.0f : 0.0f;
-
-    swayBlend +=
-        (swayTarget - swayBlend) * deltaTime * 2.5f;
-
-    const glm::vec3 lateralDirection(
-        -forward.z,
+    lookAroundCooldown = std::max(
         0.0f,
-        forward.x
-    );
+        lookAroundCooldown - deltaTime);
 
-    const float idleSway =
-        std::sin(breathingTime * 1.4f) *
-        0.025f *
-        swayBlend;
+    const EntityAnimation currentAnimation =
+        entityAnimatedModel.getCurrentAnimation();
 
-    // Subtle visual-only left-and-right look-around while idle.
-    const float idleLookAround =
-        std::sin(breathingTime * 1.2f) *
-        12.0f *
-        swayBlend;
+    const bool actionAnimationPlaying =
+        entityAnimatedModel.isAnimationPlaying() &&
+        (currentAnimation == EntityAnimation::Attack ||
+         currentAnimation == EntityAnimation::LookAround);
 
-    const float rotationY =
-        baseRotationY + idleLookAround;
+    // Never interrupt an active attack or look-around animation.
+    if (!actionAnimationPlaying)
+    {
+        if (!isMoving &&
+            idleDuration >= 7.0f &&
+            lookAroundCooldown <= 0.0f)
+        {
+            entityAnimatedModel.playAnimation(
+                EntityAnimation::LookAround,
+                false);
 
-    // Keep the bottom of the model aligned with the ground.
+            idleDuration = 0.0f;
+            lookAroundCooldown = 14.0f;
+        }
+        else if (isMoving)
+        {
+            const EntityAnimation movementAnimation =
+                backroomsEntity.isChasing()
+                    ? EntityAnimation::Run
+                    : EntityAnimation::Walk;
+
+            entityAnimatedModel.playAnimation(
+                movementAnimation,
+                true);
+        }
+        else
+        {
+            entityAnimatedModel.playAnimation(
+                EntityAnimation::Idle,
+                true);
+        }
+    }
+
+    // Uniform scaling preserves the original model proportions.
+    const glm::vec3 modelScale(entityModelScale);
+
+    // Align the animated model with the floor.
     const float groundOffset =
-        -entityVisualModel.getBoundsMin().y * modelScale.y;
+        -entityAnimatedModel.getAnimatedBoundsMin().y *
+        entityModelScale;
 
     const glm::vec3 renderPosition(
-        p.x + lateralDirection.x * idleSway,
-        p.y + groundOffset,
-        p.z + lateralDirection.z * idleSway);
+        position.x,
+        position.y + groundOffset,
+        position.z);
 
-    entityVisualModel.draw(
+    entityAnimatedModel.draw(
         shader,
         renderPosition,
         modelScale,
-        rotationY);
+        baseRotationY);
 }
-
 void renderHorrorSilhouette(unsigned int shader)
 {
     if (!horrorSilhouetteActive || silhouetteTimer <= 0.0f)
@@ -4014,49 +3938,67 @@ int main()
         const std::string furnitureDirectory =
             std::string(BACKROOMS_ASSET_DIR) + "/models/office/";
 
-        // STAGE 9.0 - LOAD IMPORTED ENTITY MODEL
+                // SLENDER MAN - RIGGED ANIMATED ENTITY
         const std::string entityModelPath =
             std::string(BACKROOMS_ASSET_DIR) +
-            "/models/entities/kitty_-_backrooms_entity.glb";
+            "/models/SlenderMan_BACKROOMS_RIGGED.glb";
 
         const bool entityModelLoaded =
-            entityVisualModel.load(entityModelPath);
+            entityAnimatedModel.load(entityModelPath);
 
         std::cout
-            << "[ENTITY MODEL] Kitty: "
-            << (entityModelLoaded ? "OK" : "FAILED")
+            << "[SLENDER MAN] Model: "
+            << (entityModelLoaded ? "LOADED" : "FAILED")
             << std::endl;
 
         if (entityModelLoaded)
         {
-            // STAGE 9.2 - APPLY KITTY'S NEAR-BLACK COLOR
-            entityVisualModel.setColorOverride(
-                glm::vec3(0.025f, 0.025f, 0.025f));
-            std::cout
-                << "[ENTITY MODEL] Dimensions: "
-                << entityVisualModel.getBoundsMax().x -
-                       entityVisualModel.getBoundsMin().x
-                << " x "
-                << entityVisualModel.getBoundsMax().y -
-                       entityVisualModel.getBoundsMin().y
-                << " x "
-                << entityVisualModel.getBoundsMax().z -
-                       entityVisualModel.getBoundsMin().z
-                << std::endl;
+            const glm::vec3 boundsMin =
+                entityAnimatedModel.getBoundsMin();
+
+            const glm::vec3 boundsMax =
+                entityAnimatedModel.getBoundsMax();
+
+            const float rawHeight =
+                boundsMax.y - boundsMin.y;
+
+            if (rawHeight > 0.001f)
+            {
+                constexpr float TARGET_HEIGHT = 2.4384f;
+
+                entityModelScale =
+                    TARGET_HEIGHT / rawHeight;
+
+                entityAnimatedModel.playAnimation(
+                    EntityAnimation::Idle,
+                    true);
+
+                std::cout
+                    << "[SLENDER MAN] Raw dimensions: "
+                    << boundsMax.x - boundsMin.x << " x "
+                    << rawHeight << " x "
+                    << boundsMax.z - boundsMin.z
+                    << std::endl;
+
+                std::cout
+                    << "[SLENDER MAN] Target height: 8 feet"
+                    << " | Scale: " << entityModelScale
+                    << std::endl;
+
+                std::cout
+                    << "[SLENDER MAN] Five animations initialized."
+                    << std::endl;
+            }
+            else
+            {
+                std::cerr
+                    << "[SLENDER MAN] Invalid model height."
+                    << std::endl;
+
+                entityAnimatedModel.unload();
+            }
         }
-
-        const std::string animatedEntityModelPath =
-            std::string(BACKROOMS_ASSET_DIR) +
-            "/models/entities/entity_animated.glb";
-
-        const bool animatedEntityModelLoaded =
-            animatedEntityModel.load(animatedEntityModelPath);
-
-        std::cout << "[ENTITY ANIMATED MODEL] "
-                  << (animatedEntityModelLoaded ? "OK" : "FAILED")
-                  << std::endl;
-
-        const bool deskLoaded = officeDesk.load(
+const bool deskLoaded = officeDesk.load(
             furnitureDirectory + "office-executive-desk-kit.glb",
             {"LR_*"});
 
@@ -4304,9 +4246,12 @@ int main()
                         playerIsMoving,
                         playerIsSprinting))
                 {
-                    if (animatedEntityModel.isLoaded())
-                        animatedEntityModel.playAnimation(
-                            EntityAnimation::Attack, false);
+                    if (entityAnimatedModel.isLoaded())
+                    {
+                        entityAnimatedModel.playAnimation(
+                            EntityAnimation::Attack,
+                            false);
+                    }
 
                     playerHealth = std::max(0.0f, playerHealth - 20.0f);
                     damageFlashTimer = DAMAGE_FLASH_DURATION;
@@ -4774,7 +4719,7 @@ int main()
         // Cleanup geometry and shader.
         glDeleteVertexArrays(1, &VAO);
         glDeleteBuffers(1, &VBO);
-        animatedEntityModel.unload();
+
         glDeleteProgram(entityShader);
         glDeleteProgram(shader);
         glDeleteProgram(hudShader);
@@ -4806,6 +4751,8 @@ int main()
         officeCabinet.unload();
         officeChair.unload();
 
+        entityAnimatedModel.unload();
+
         audio.shutdown();
         glfwDestroyWindow(window);
         glfwTerminate();
@@ -4827,3 +4774,13 @@ int main()
         return -1;
     }
 }
+
+
+
+
+
+
+
+
+
+

@@ -6,8 +6,10 @@ out vec4 FragColor;
 in vec3 FragPos;
 in vec3 Normal;
 in vec2 TexCoord;
+in float SkinRegion;
 
 uniform vec3 objectColor;
+uniform int entitySkinMode;
 uniform vec3 lightPos;
 
 uniform vec3 viewPos;
@@ -273,6 +275,27 @@ void main()
 
     vec3 surfaceColor =
         texel * objectColor;
+
+    if (entitySkinMode == 1)
+    {
+        const vec3 bodyColor = vec3(0.025, 0.025, 0.025);
+        const vec3 dirtyWhite = vec3(0.72, 0.70, 0.64);
+
+        vec3 regionColor = mix(
+            bodyColor,
+            dirtyWhite,
+            clamp(SkinRegion, 0.0, 1.0)
+        );
+
+        // Retain subtle original texture detail.
+        vec3 textureDetail = mix(
+            vec3(1.0),
+            texel,
+            0.35
+        );
+
+        surfaceColor = regionColor * textureDetail;
+    }
 
     // Apply wear only to the designated environment materials.
     if (surfaceType != 0)
