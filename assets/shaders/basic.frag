@@ -294,7 +294,27 @@ void main()
             0.35
         );
 
-        surfaceColor = regionColor * textureDetail;
+        // Subtle procedural material detail for the Entity.
+        float fabricFine = valueNoise(TexCoord * 150.0);
+        float fabricBroad = valueNoise(TexCoord * 32.0);
+        float skinMottle = valueNoise(TexCoord * 20.0);
+
+        float skinMask = clamp(SkinRegion, 0.0, 1.0);
+
+        float bodyVariation =
+            0.94 + fabricFine * 0.10 + fabricBroad * 0.04;
+
+        float skinVariation =
+            0.96 + skinMottle * 0.07;
+
+        float materialVariation = mix(
+            bodyVariation,
+            skinVariation,
+            skinMask
+        );
+
+        surfaceColor =
+            regionColor * textureDetail * materialVariation;
     }
 
     // Apply wear only to the designated environment materials.
