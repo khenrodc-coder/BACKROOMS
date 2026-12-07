@@ -1,4 +1,4 @@
-﻿
+
 #include <iostream>
 #include <algorithm>
 #include <fstream>
@@ -196,6 +196,25 @@ float hudFontAscent = 1.0f;
 
 
 // ============================================================
+// 3D WALL GRAFFITI RENDERER (independent of HUD resources).
+struct GraffitiGlyph
+{
+    float u0 = 0.0f;
+    float v0 = 0.0f;
+    float u1 = 0.0f;
+    float v1 = 0.0f;
+    float advance = 0.0f;
+};
+
+std::array<GraffitiGlyph, 95> graffitiGlyphs{};
+unsigned int graffitiAtlasTexture = 0;
+unsigned int graffitiVAO = 0;
+unsigned int graffitiVBO = 0;
+unsigned int graffitiShader = 0;
+glm::vec3 graffitiWallPosition(0.0f);
+glm::vec3 graffitiWallNormal(0.0f, 0.0f, 1.0f);
+glm::vec3 graffitiWallRight(1.0f, 0.0f, 0.0f);
+bool graffitiWallConfigured = false;
 // STAGE 3.6 - FRAMEBUFFER POST-PROCESSING RESOURCES
 // ============================================================
 
@@ -2225,7 +2244,9 @@ void restartGame()
     const auto spawn = maze.cellToWorld(1, 1);
     cameraPosition = glm::vec3(spawn.first, 1.6f, spawn.second);
 
-    // Restore the original camera direction and mouse state.
+
+    
+// Restore the original camera direction and mouse state.
     cameraYaw = -90.0f;
     cameraPitch = 0.0f;
     updateCameraDirection();
@@ -3411,6 +3432,113 @@ unsigned int compileHudFontShader()
     return program;
 }
 
+unsigned int compileGraffitiShader()
+{
+    const char *vertexSource = R"(
+        #version 330 core
+        layout (location = 0) in vec3 aPosition;
+        layout (location = 1) in vec2 aTexCoord;
+
+        uniform mat4 view;
+        uniform mat4 projection;
+
+        out vec2 TexCoord;
+
+        void main()
+        {
+            TexCoord = aTexCoord;
+            gl_Position = projection * view * vec4(aPosition, 1.0);
+        }
+    )";
+
+    const char *fragmentSource = R"(
+        #version 330 core
+        in vec2 TexCoord;
+        out vec4 FragColor;
+
+        uniform sampler2D graffitiAtlas;
+        uniform vec4 inkColor;
+
+        void main()
+        {
+            float coverage = texture(graffitiAtlas, TexCoord).r;
+            if (coverage < 0.025)
+                discard;
+
+            float distressedCoverage = coverage;
+            FragColor = vec4(
+                inkColor.rgb,
+                inkColor.a * distressedCoverage
+            );
+        }
+    )";
+
+    auto compileStage = [](GLenum type, const char *source) -> GLuint
+    {
+        GLuint shader = glCreateShader(type);
+        glShaderSource(shader, 1, &source, nullptr);
+        glCompileShader(shader);
+
+        GLint success = GL_FALSE;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
+
+        if (!success)
+        {
+            GLint length = 0;
+            glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
+            std::string log(static_cast<size_t>(std::max(1, length)), '\0');
+            glGetShaderInfoLog(shader, length, nullptr, log.data());
+            glDeleteShader(shader);
+            throw std::runtime_error(
+                "Graffiti shader compilation failed: " + log
+            );
+        }
+
+        return shader;
+    };
+
+    GLuint vertex = compileStage(GL_VERTEX_SHADER, vertexSource);
+    GLuint fragment = 0;
+    GLuint program = 0;
+
+    try
+    {
+        fragment = compileStage(GL_FRAGMENT_SHADER, fragmentSource);
+        program = glCreateProgram();
+
+        glAttachShader(program, vertex);
+        glAttachShader(program, fragment);
+        glLinkProgram(program);
+
+        GLint success = GL_FALSE;
+        glGetProgramiv(program, GL_LINK_STATUS, &success);
+
+        if (!success)
+        {
+            GLint length = 0;
+            glGetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
+            std::string log(static_cast<size_t>(std::max(1, length)), '\0');
+            glGetProgramInfoLog(program, length, nullptr, log.data());
+            throw std::runtime_error(
+                "Graffiti shader link failed: " + log
+            );
+        }
+    }
+    catch (...)
+    {
+        if (program) glDeleteProgram(program);
+        if (fragment) glDeleteShader(fragment);
+        glDeleteShader(vertex);
+        throw;
+    }
+
+    glDetachShader(program, vertex);
+    glDetachShader(program, fragment);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+
+    return program;
+}
 void setupHudFontRenderer()
 {
     constexpr int cellWidth = 64;
@@ -3566,6 +3694,535 @@ void setupHudFontRenderer()
     DeleteDC(dc);
 }
 
+void setupGraffitiRenderer()
+{
+    constexpr int cellWidth = 96;
+    constexpr int cellHeight = 96;
+    constexpr int columns = 16;
+    constexpr int rows = 6;
+    constexpr int atlasWidth = columns * cellWidth;
+    constexpr int atlasHeight = rows * cellHeight;
+
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc)
+        throw std::runtime_error("Could not create graffiti font device context.");
+
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ previousBitmap = nullptr;
+    HFONT font = nullptr;
+    HGDIOBJ previousFont = nullptr;
+    void *dibPixels = nullptr;
+
+    try
+    {
+        BITMAPINFO bitmapInfo{};
+        bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bitmapInfo.bmiHeader.biWidth = atlasWidth;
+        bitmapInfo.bmiHeader.biHeight = -atlasHeight;
+        bitmapInfo.bmiHeader.biPlanes = 1;
+        bitmapInfo.bmiHeader.biBitCount = 32;
+        bitmapInfo.bmiHeader.biCompression = BI_RGB;
+
+        bitmap = CreateDIBSection(
+            dc, &bitmapInfo, DIB_RGB_COLORS, &dibPixels, nullptr, 0);
+
+        if (!bitmap || !dibPixels)
+            throw std::runtime_error("Could not create graffiti glyph atlas.");
+
+        previousBitmap = SelectObject(dc, bitmap);
+        std::memset(
+            dibPixels, 0,
+            static_cast<size_t>(atlasWidth) * atlasHeight * 4);
+
+        font = CreateFontW(
+            72, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+            L"Bradley Hand ITC");
+
+        if (!font)
+            font = CreateFontW(
+                72, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                L"Segoe Print");
+
+        if (!font)
+            throw std::runtime_error("Could not create a graffiti handwriting font.");
+
+        previousFont = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+
+        wchar_t selectedFace[LF_FACESIZE]{};
+        GetTextFaceW(dc, LF_FACESIZE, selectedFace);
+
+        const std::wstring selectedFont(selectedFace);
+
+        TEXTMETRICW metrics{};
+        if (!GetTextMetricsW(dc, &metrics) || metrics.tmHeight <= 0)
+            throw std::runtime_error("Could not read graffiti font metrics.");
+
+        // Store printable ASCII characters at their ASCII-minus-32 indices.
+        for (int code = 32; code <= 126; ++code)
+        {
+            const int glyphIndex = code - 32;
+            const int column = glyphIndex % columns;
+            const int row = glyphIndex / columns;
+            const int x = column * cellWidth;
+            const int y = row * cellHeight;
+
+            wchar_t character = static_cast<wchar_t>(code);
+            SIZE extent{};
+
+            if (!GetTextExtentPoint32W(dc, &character, 1, &extent))
+                extent.cx = 36;
+
+            if (character != L' ')
+            {
+                TextOutW(
+                    dc,
+                    x + 5,
+                    y + std::max(
+                        0L,
+                        (static_cast<LONG>(cellHeight) - metrics.tmHeight) / 2),
+                    &character,
+                    1);
+            }
+
+            GraffitiGlyph &glyph = graffitiGlyphs[glyphIndex];
+            glyph.u0 = static_cast<float>(x) / atlasWidth;
+            glyph.v0 = static_cast<float>(y) / atlasHeight;
+            glyph.u1 = static_cast<float>(
+                x + std::min(cellWidth, static_cast<int>(std::max(12L, extent.cx + 12L)))) / atlasWidth;
+            glyph.v1 = static_cast<float>(y + cellHeight) / atlasHeight;
+            glyph.advance = static_cast<float>(std::max(12L, extent.cx));
+        }
+        std::vector<unsigned char> coverage(
+            static_cast<size_t>(atlasWidth) * atlasHeight);
+
+        const auto *pixels =
+            static_cast<const unsigned char *>(dibPixels);
+
+        for (size_t i = 0; i < coverage.size(); ++i)
+        {
+            const unsigned char blue = pixels[i * 4 + 0];
+            const unsigned char green = pixels[i * 4 + 1];
+            const unsigned char red = pixels[i * 4 + 2];
+
+            coverage[i] = static_cast<unsigned char>(
+                (static_cast<unsigned int>(red) + green + blue) / 3);
+        }
+
+        glGenTextures(1, &graffitiAtlasTexture);
+        glBindTexture(GL_TEXTURE_2D, graffitiAtlasTexture);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(
+            GL_TEXTURE_2D, 0, GL_R8,
+            atlasWidth, atlasHeight, 0,
+            GL_RED, GL_UNSIGNED_BYTE, coverage.data());
+
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        graffitiShader = compileGraffitiShader();
+
+        glGenVertexArrays(1, &graffitiVAO);
+        glGenBuffers(1, &graffitiVBO);
+
+        glBindVertexArray(graffitiVAO);
+        glBindBuffer(GL_ARRAY_BUFFER, graffitiVBO);
+
+        glBufferData(
+            GL_ARRAY_BUFFER,
+            6 * 5 * sizeof(float),
+            nullptr,
+            GL_DYNAMIC_DRAW);
+
+        glVertexAttribPointer(
+            0, 3, GL_FLOAT, GL_FALSE,
+            5 * sizeof(float), (void *)0);
+        glEnableVertexAttribArray(0);
+
+        glVertexAttribPointer(
+            1, 2, GL_FLOAT, GL_FALSE,
+            5 * sizeof(float),
+            (void *)(3 * sizeof(float)));
+        glEnableVertexAttribArray(1);
+
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindVertexArray(0);
+
+        std::cout
+            << "[GRAFFITI] Handwriting atlas initialized: "
+            << (selectedFont.empty() ? "fallback" : "Windows font")
+            << std::endl;
+    }
+    catch (...)
+    {
+        if (previousFont && previousFont != HGDI_ERROR)
+            SelectObject(dc, previousFont);
+        if (font)
+            DeleteObject(font);
+        if (previousBitmap && previousBitmap != HGDI_ERROR)
+            SelectObject(dc, previousBitmap);
+        if (bitmap)
+            DeleteObject(bitmap);
+        DeleteDC(dc);
+
+        if (graffitiAtlasTexture)
+            glDeleteTextures(1, &graffitiAtlasTexture);
+        if (graffitiVAO)
+            glDeleteVertexArrays(1, &graffitiVAO);
+        if (graffitiVBO)
+            glDeleteBuffers(1, &graffitiVBO);
+        if (graffitiShader)
+            glDeleteProgram(graffitiShader);
+
+        graffitiAtlasTexture = graffitiVAO =
+            graffitiVBO = graffitiShader = 0;
+
+        throw;
+    }
+
+    if (previousFont && previousFont != HGDI_ERROR)
+        SelectObject(dc, previousFont);
+    if (font)
+        DeleteObject(font);
+    if (previousBitmap && previousBitmap != HGDI_ERROR)
+        SelectObject(dc, previousBitmap);
+    if (bitmap)
+        DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+void configureGraffitiWall(const Maze &targetMaze, const glm::vec3 &spawnPosition)
+{
+    graffitiWallConfigured = false;
+
+    const auto &grid = targetMaze.getGrid();
+    float bestDistance = std::numeric_limits<float>::max();
+
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+
+    for (int row = 1; row < targetMaze.getHeight() - 1; ++row)
+    {
+        for (int col = 1; col < targetMaze.getWidth() - 1; ++col)
+        {
+            if (!targetMaze.isWalkable(row, col))
+                continue;
+
+            const auto walkableWorld = targetMaze.cellToWorld(row, col);
+            const glm::vec3 walkablePosition(
+                walkableWorld.first, 0.0f, walkableWorld.second);
+
+            const float distance =
+                glm::length(glm::vec2(
+                    walkablePosition.x - spawnPosition.x,
+                    walkablePosition.z - spawnPosition.z));
+
+            const int rowOffsets[] = { -1, 1, 0, 0 };
+            const int colOffsets[] = { 0, 0, -1, 1 };
+
+            for (int direction = 0; direction < 4; ++direction)
+            {
+                const int wallRow = row + rowOffsets[direction];
+                const int wallCol = col + colOffsets[direction];
+
+                if (targetMaze.isWalkable(wallRow, wallCol))
+                    continue;
+
+                const auto wallWorld =
+                    targetMaze.cellToWorld(wallRow, wallCol);
+
+                const glm::vec3 wallCenter(
+                    wallWorld.first, 2.0f, wallWorld.second);
+
+                if (distance >= bestDistance)
+                    continue;
+
+                glm::vec3 normal = glm::normalize(glm::vec3(
+                    walkablePosition.x - wallCenter.x,
+                    0.0f,
+                    walkablePosition.z - wallCenter.z));
+
+                graffitiWallNormal = normal;
+                graffitiWallRight = glm::normalize(glm::cross(up, normal));
+                graffitiWallPosition =
+                    wallCenter + normal * (Maze::CELL_SIZE * 0.5f + 0.012f);
+
+                bestDistance = distance;
+                graffitiWallConfigured = true;
+            }
+        }
+    }
+
+    if (graffitiWallConfigured)
+    {
+        std::cout << "[GRAFFITI] Warning wall selected near player spawn."
+                  << std::endl;
+    }
+    else
+    {
+        std::cout << "[GRAFFITI WARNING] No suitable wall was found."
+                  << std::endl;
+    }
+}
+void drawWallGraffiti(
+    const glm::mat4 &view,
+    const glm::mat4 &projection)
+{
+    if (!graffitiWallConfigured ||
+        !graffitiShader ||
+        !graffitiAtlasTexture ||
+        !graffitiVAO ||
+        !graffitiVBO)
+        return;
+
+    const std::array<std::string, 3> lines = {
+        "STAY QUIET.",
+        "HE IS",
+        "LISTENING."
+    };
+
+    constexpr float glyphHeight = 0.42f;
+    constexpr float glyphScale = 0.0042f;
+    constexpr float letterSpacing = 0.018f;
+    constexpr float lineSpacing = 0.53f;
+
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+
+    std::mt19937 randomGenerator(0x51A7C0u);
+    std::uniform_real_distribution<float> rotation(-3.0f, 3.0f);
+    std::uniform_real_distribution<float> verticalJitter(-0.025f, 0.025f);
+    std::uniform_real_distribution<float> horizontalJitter(-0.012f, 0.012f);
+    std::uniform_real_distribution<float> sizeVariation(0.91f, 1.08f);
+
+    std::vector<float> vertices;
+    vertices.reserve(1200);
+
+    for (size_t lineIndex = 0; lineIndex < lines.size(); ++lineIndex)
+    {
+        const std::string &line = lines[lineIndex];
+
+        float lineWidth = 0.0f;
+
+        for (char character : line)
+        {
+            const unsigned char code =
+                static_cast<unsigned char>(character);
+
+            if (code < 32 || code > 126)
+                continue;
+
+            lineWidth += graffitiGlyphs[code - 32].advance * glyphScale;
+            lineWidth += letterSpacing;
+        }
+
+        lineWidth = std::max(0.0f, lineWidth - letterSpacing);
+
+        float cursorX = -lineWidth * 0.5f;
+        const float baseline =
+            (1.0f - static_cast<float>(lineIndex)) * lineSpacing;
+
+        for (char character : line)
+        {
+            const unsigned char code =
+                static_cast<unsigned char>(character);
+
+            if (code < 32 || code > 126)
+                continue;
+
+            const GraffitiGlyph &glyph = graffitiGlyphs[code - 32];
+
+            const float advance = glyph.advance * glyphScale;
+
+            if (character == ' ')
+            {
+                cursorX += advance + letterSpacing;
+                continue;
+            }
+
+            const float width = std::max(0.055f, advance * sizeVariation(randomGenerator));
+            const float height = glyphHeight * sizeVariation(randomGenerator);
+
+            const float centerX =
+                cursorX + advance * 0.5f + horizontalJitter(randomGenerator);
+
+            const float centerY =
+                baseline + verticalJitter(randomGenerator);
+
+            const float angle = glm::radians(rotation(randomGenerator));
+            const float cosine = std::cos(angle);
+            const float sine = std::sin(angle);
+
+            auto makeWorldPosition =
+                [&](float localX, float localY) -> glm::vec3
+            {
+                const float rotatedX =
+                    localX * cosine - localY * sine;
+
+                const float rotatedY =
+                    localX * sine + localY * cosine;
+
+                return graffitiWallPosition
+                    + graffitiWallRight * rotatedX
+                    + up * rotatedY
+                    + graffitiWallNormal * 0.002f;
+            };
+
+            const glm::vec3 topLeft =
+                makeWorldPosition(centerX - width * 0.5f, centerY + height * 0.5f);
+
+            const glm::vec3 bottomLeft =
+                makeWorldPosition(centerX - width * 0.5f, centerY - height * 0.5f);
+
+            const glm::vec3 bottomRight =
+                makeWorldPosition(centerX + width * 0.5f, centerY - height * 0.5f);
+
+            const glm::vec3 topRight =
+                makeWorldPosition(centerX + width * 0.5f, centerY + height * 0.5f);
+
+            auto appendVertex =
+                [&](const glm::vec3 &position, float u, float v)
+            {
+                vertices.push_back(position.x);
+                vertices.push_back(position.y);
+                vertices.push_back(position.z);
+                vertices.push_back(u);
+                vertices.push_back(v);
+            };
+
+            appendVertex(topLeft, glyph.u0, glyph.v0);
+            appendVertex(bottomLeft, glyph.u0, glyph.v1);
+            appendVertex(bottomRight, glyph.u1, glyph.v1);
+
+            appendVertex(topLeft, glyph.u0, glyph.v0);
+            appendVertex(bottomRight, glyph.u1, glyph.v1);
+            appendVertex(topRight, glyph.u1, glyph.v0);
+
+            cursorX += advance + letterSpacing;
+        }
+    }
+
+    if (vertices.empty())
+        return;
+
+    GLint previousProgram = 0;
+    GLint previousVAO = 0;
+    GLint previousArrayBuffer = 0;
+    GLint previousActiveTexture = 0;
+    GLint previousTexture = 0;
+
+    GLint previousBlendSrcRGB = 0;
+    GLint previousBlendDstRGB = 0;
+    GLint previousBlendSrcAlpha = 0;
+    GLint previousBlendDstAlpha = 0;
+
+    GLboolean previousDepthMask = GL_TRUE;
+
+    glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVAO);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousArrayBuffer);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
+
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+
+    glGetIntegerv(GL_BLEND_SRC_RGB, &previousBlendSrcRGB);
+    glGetIntegerv(GL_BLEND_DST_RGB, &previousBlendDstRGB);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &previousBlendSrcAlpha);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &previousBlendDstAlpha);
+
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &previousDepthMask);
+
+    const GLboolean previousBlend = glIsEnabled(GL_BLEND);
+    const GLboolean previousDepthTest = glIsEnabled(GL_DEPTH_TEST);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    glUseProgram(graffitiShader);
+
+    glUniformMatrix4fv(
+        glGetUniformLocation(graffitiShader, "view"),
+        1, GL_FALSE, glm::value_ptr(view));
+
+    glUniformMatrix4fv(
+        glGetUniformLocation(graffitiShader, "projection"),
+        1, GL_FALSE, glm::value_ptr(projection));
+
+    glUniform4f(
+        glGetUniformLocation(graffitiShader, "inkColor"),
+        0.32f, 0.045f, 0.035f, 0.82f);
+
+    glUniform1i(
+        glGetUniformLocation(graffitiShader, "graffitiAtlas"),
+        0);
+
+    glBindTexture(GL_TEXTURE_2D, graffitiAtlasTexture);
+
+    glBindVertexArray(graffitiVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, graffitiVBO);
+
+    glBufferData(
+        GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(vertices.size() * sizeof(float)),
+        vertices.data(),
+        GL_DYNAMIC_DRAW);
+
+    glDrawArrays(
+        GL_TRIANGLES,
+        0,
+        static_cast<GLsizei>(vertices.size() / 5));
+
+    glBindVertexArray(static_cast<GLuint>(previousVAO));
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(previousArrayBuffer));
+
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+    glActiveTexture(static_cast<GLenum>(previousActiveTexture));
+
+    glBlendFuncSeparate(
+        previousBlendSrcRGB,
+        previousBlendDstRGB,
+        previousBlendSrcAlpha,
+        previousBlendDstAlpha);
+
+    glDepthMask(previousDepthMask);
+
+    if (!previousBlend)
+        glDisable(GL_BLEND);
+
+    if (!previousDepthTest)
+        glDisable(GL_DEPTH_TEST);
+
+    glUseProgram(static_cast<GLuint>(previousProgram));
+}
+void cleanupGraffitiRenderer()
+{
+    if (graffitiAtlasTexture)
+        glDeleteTextures(1, &graffitiAtlasTexture);
+
+    if (graffitiVAO)
+        glDeleteVertexArrays(1, &graffitiVAO);
+
+    if (graffitiVBO)
+        glDeleteBuffers(1, &graffitiVBO);
+
+    if (graffitiShader)
+        glDeleteProgram(graffitiShader);
+
+    graffitiAtlasTexture = 0;
+    graffitiVAO = 0;
+    graffitiVBO = 0;
+    graffitiShader = 0;
+    graffitiWallConfigured = false;
+}
 void cleanupHudFontRenderer()
 {
     if (hudFontTexture) glDeleteTextures(1, &hudFontTexture);
@@ -4339,6 +4996,7 @@ int main()
         hudShader = createHudShader();
         setupHudGeometry();
         setupHudFontRenderer();
+        setupGraffitiRenderer();
 
         // Stage 3.6 post-processing resources.
         postProcessShader = createPostProcessShader();
@@ -4499,7 +5157,10 @@ const bool deskLoaded = officeDesk.load(
             1.6f,
             spawn.second);
 
-        if (backroomsEntity.initialize(maze, cameraPosition))
+
+        
+        configureGraffitiWall(maze, cameraPosition);
+if (backroomsEntity.initialize(maze, cameraPosition))
         {
             std::cout << "[ENTITY] A presence is somewhere in Level 0.\n";
         }
@@ -4992,6 +5653,7 @@ const bool deskLoaded = officeDesk.load(
 
             glUseProgram(shader);
             renderRoom(shader, frustumPlanes);
+            drawWallGraffiti(view, projection);
 
             // STAGE 8.5 - RENDER OFFICE FURNITURE
             for (const FurniturePlacement &furniture : officeFurniture)
@@ -5176,6 +5838,7 @@ const bool deskLoaded = officeDesk.load(
 
         glDeleteProgram(entityShader);
         glDeleteProgram(shader);
+        cleanupGraffitiRenderer();
         cleanupHudFontRenderer();
         glDeleteProgram(hudShader);
 
@@ -5224,6 +5887,7 @@ const bool deskLoaded = officeDesk.load(
         if (window)
         {
             glfwMakeContextCurrent(window);
+            cleanupGraffitiRenderer();
             cleanupHudFontRenderer();
             glfwDestroyWindow(window);
         }
