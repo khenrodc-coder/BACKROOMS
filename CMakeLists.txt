@@ -94,6 +94,7 @@ target_link_libraries(BACKROOMS
     glm::glm
     OpenGL::GL
     assimp::assimp
+    gdi32
 )
 
 target_include_directories(BACKROOMS

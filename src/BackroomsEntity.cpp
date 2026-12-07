@@ -101,6 +101,7 @@ bool BackroomsEntity::initialize(
     path.clear();
     pathIndex = 0;
     pathRefreshTimer = 0.0f;
+    patrolPauseTimer = 0.0f;
     attackCooldown = 0.0f;
 
     investigatePosition = glm::vec3(0.0f);
@@ -872,6 +873,21 @@ bool BackroomsEntity::update(
         return true;
     }
 
+    // Pause briefly at completed patrol destinations.
+    // Player detection and state transitions above remain active.
+    if (state != State::Patrol)
+    {
+        patrolPauseTimer = 0.0f;
+    }
+    else if (patrolPauseTimer > 0.0f)
+    {
+        patrolPauseTimer = std::max(
+            0.0f, patrolPauseTimer - deltaTime);
+
+        if (patrolPauseTimer > 0.0f)
+            return false;
+    }
+
     pathRefreshTimer -= deltaTime;
 
     if (pathRefreshTimer <= 0.0f)
@@ -935,7 +951,12 @@ bool BackroomsEntity::update(
         ++pathIndex;
 
         if (pathIndex >= path.size() && state == State::Patrol)
-            choosePatrolDestination(maze);
+        {
+            std::uniform_real_distribution<float> pauseDuration(
+                2.0f, 4.0f);
+
+            patrolPauseTimer = pauseDuration(randomGenerator);
+        }
 
         return false;
     }

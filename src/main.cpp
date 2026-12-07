@@ -1,4 +1,4 @@
-
+﻿
 #include <iostream>
 #include <algorithm>
 #include <fstream>
@@ -9,7 +9,16 @@
 #include <stdexcept>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <random>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
@@ -58,8 +67,8 @@ unsigned int VBO = 0;
 GLFWwindow *window = nullptr;
 Maze maze;
 BackroomsEntity backroomsEntity;
-FurnitureModel entityVisualModel;
-AnimatedModel animatedKittyModel;
+AnimatedModel entityAnimatedModel;
+float entityModelScale = 1.0f;
 float playerHealth = 100.0f;
 float playerStamina = 100.0f;
 const float MAX_PLAYER_HEALTH = 100.0f;
@@ -134,8 +143,10 @@ const float EXIT_INTERACTION_DISTANCE = 2.8f;
 // Main menu and pause menu states.
 bool mainMenuActive = true;
 bool pauseMenuActive = false;
-bool controlsMenuActive = false;
+bool optionsMenuActive = false;
 bool controlsFromPause = false;
+int optionsSelection = 0;
+int optionsPage = 0; // 0=Options, 1=Controls, 2=Resolution, 3=Graphics
 int mainMenuSelection = 0;
 int pauseMenuSelection = 0;
 
@@ -161,14 +172,28 @@ float psychologicalTension = 0.0f;
 
 bool wasEnemyChasing = false;
 
-// STAGE 9.6 - ANIMATED KITTY STATE
-float kittyAttackTimer = 0.0f;
-float kittyYellTimer = 0.0f;
-std::string kittyCurrentAnimation = "Zombie Idle";
-
 unsigned int hudVAO = 0;
 unsigned int hudVBO = 0;
 unsigned int hudShader = 0;
+
+// Native Windows font atlas resources (separate from the HUD rectangle renderer).
+struct HudFontGlyph
+{
+    float u0 = 0.0f;
+    float v0 = 0.0f;
+    float u1 = 0.0f;
+    float v1 = 0.0f;
+    float advance = 0.0f;
+};
+
+std::array<HudFontGlyph, 95> hudFontGlyphs{};
+unsigned int hudFontTexture = 0;
+unsigned int hudFontVAO = 0;
+unsigned int hudFontVBO = 0;
+unsigned int hudFontShader = 0;
+float hudFontLineHeight = 1.0f;
+float hudFontAscent = 1.0f;
+
 
 // ============================================================
 // STAGE 3.6 - FRAMEBUFFER POST-PROCESSING RESOURCES
@@ -519,11 +544,15 @@ unsigned int createShaderProgram()
     return program;
 }
 
-unsigned int createAnimatedShaderProgram()
+// ============================================================
+// CREATE ANIMATED ENTITY SHADER
+// ============================================================
+
+unsigned int createEntityShaderProgram()
 {
     std::string vertexSource = loadFile(
         std::string(BACKROOMS_ASSET_DIR) +
-        "/shaders/animated.vert");
+        "/shaders/entity.vert");
 
     std::string fragmentSource = loadFile(
         std::string(BACKROOMS_ASSET_DIR) +
@@ -539,7 +568,6 @@ unsigned int createAnimatedShaderProgram()
 
     glAttachShader(program, vertexShader);
     glAttachShader(program, fragmentShader);
-
     glLinkProgram(program);
 
     int success = 0;
@@ -551,22 +579,27 @@ unsigned int createAnimatedShaderProgram()
     if (!success)
     {
         char infoLog[2048];
-
-        glGetProgramInfoLog(
-            program,
-            sizeof(infoLog),
-            nullptr,
-            infoLog);
-
+        glGetProgramInfoLog(program, sizeof(infoLog), nullptr, infoLog);
         glDeleteProgram(program);
 
         throw std::runtime_error(
-            std::string("Animated shader linking failed:\n") + infoLog);
+            std::string("Entity shader linking failed:\n") + infoLog);
     }
+
+    GLuint blockIndex =
+        glGetUniformBlockIndex(program, "BoneMatrices");
+
+    if (blockIndex == GL_INVALID_INDEX)
+    {
+        glDeleteProgram(program);
+        throw std::runtime_error(
+            "Entity shader BoneMatrices block was not found.");
+    }
+
+    glUniformBlockBinding(program, blockIndex, 0);
 
     return program;
 }
-
 // ============================================================
 // CUBE GEOMETRY
 // Position XYZ + Normal XYZ + Texture UV
@@ -2125,7 +2158,7 @@ void mouseCallback(
     double xpos,
     double ypos)
 {
-    if (gameOver || mainMenuActive || pauseMenuActive || controlsMenuActive)
+    if (gameOver || mainMenuActive || pauseMenuActive || optionsMenuActive)
         return;
 
     if (firstMouse)
@@ -2208,9 +2241,6 @@ void restartGame()
     damageFlashTimer = 0.0f;
     psychologicalTension = 0.0f;
     wasEnemyChasing = false;
-    kittyAttackTimer = 0.0f;
-    kittyYellTimer = 0.0f;
-    kittyCurrentAnimation = "Zombie Idle";
 
     // Start a fresh survival run with full flashlight charge and empty inventory.
     medkitCount = 0;
@@ -2242,7 +2272,7 @@ void restartGame()
     gameOver = false;
     mainMenuActive = false;
     pauseMenuActive = false;
-    controlsMenuActive = false;
+    optionsMenuActive = false;
     setMenuCursor(false);
     updatePlayerWindowTitle();
 
@@ -2317,23 +2347,56 @@ void processInput(float deltaTime)
         return;
     }
 
-    // Controls screen can be opened from either the main or pause menu.
-    if (controlsMenuActive)
+    // Options menu and its settings pages.
+    if (optionsMenuActive)
     {
-        if (escapePressed || enterPressed)
+        if (optionsPage == 0)
         {
-            controlsMenuActive = false;
-            if (controlsFromPause)
+            if (upPressed)
+                optionsSelection = (optionsSelection + 3) % 4;
+
+            if (downPressed)
+                optionsSelection = (optionsSelection + 1) % 4;
+
+            if (enterPressed)
             {
-                pauseMenuActive = true;
-                setMenuCursor(true);
+                if (optionsSelection == 0)
+                    optionsPage = 1;
+                else if (optionsSelection == 1)
+                    optionsPage = 2;
+                else if (optionsSelection == 2)
+                    optionsPage = 3;
+                else
+                {
+                    optionsMenuActive = false;
+
+                    if (controlsFromPause)
+                        pauseMenuActive = true;
+                    else
+                        mainMenuActive = true;
+
+                    setMenuCursor(true);
+                }
             }
-            else
+
+            if (escapePressed)
             {
-                mainMenuActive = true;
+                optionsMenuActive = false;
+
+                if (controlsFromPause)
+                    pauseMenuActive = true;
+                else
+                    mainMenuActive = true;
+
                 setMenuCursor(true);
             }
         }
+        else
+        {
+            if (escapePressed || enterPressed)
+                optionsPage = 0;
+        }
+
         return;
     }
 
@@ -2355,7 +2418,7 @@ void processInput(float deltaTime)
             else if (mainMenuSelection == 1)
             {
                 controlsFromPause = false;
-                controlsMenuActive = true;
+                optionsMenuActive = true;
             }
             else
             {
@@ -2390,7 +2453,7 @@ void processInput(float deltaTime)
             case 2: // Controls
                 controlsFromPause = true;
                 pauseMenuActive = false;
-                controlsMenuActive = true;
+                optionsMenuActive = true;
                 break;
             case 3: // Main menu
                 pauseMenuActive = false;
@@ -2548,56 +2611,125 @@ void processInput(float deltaTime)
 // BACKROOMS ENTITY RENDERING
 // ============================================================
 
-// STAGE 9.1 - IMPORTED KITTY BACKROOMS ENTITY
-void renderBackroomsEntity(unsigned int shader, unsigned int animatedShader)
+void renderBackroomsEntity(unsigned int shader)
 {
-    if (!backroomsEntity.isActive())
+    if (!backroomsEntity.isActive() ||
+        !entityAnimatedModel.isLoaded())
+    {
         return;
+    }
 
-    const glm::vec3 p = backroomsEntity.getPosition();
-    const glm::vec3 forward = backroomsEntity.getForward();
+    static double previousTime = glfwGetTime();
+    static bool hasPreviousPosition = false;
+    static glm::vec3 previousPosition(0.0f);
+    static float idleDuration = 0.0f;
+    static float lookAroundCooldown = 0.0f;
 
-    const float rotationY = glm::degrees(
+    const double currentTime = glfwGetTime();
+
+    float deltaTime = static_cast<float>(
+        currentTime - previousTime);
+
+    previousTime = currentTime;
+
+    deltaTime = std::max(
+        0.0f,
+        std::min(deltaTime, 0.1f));
+
+    // Update skeletal animation without changing AI movement.
+    entityAnimatedModel.update(deltaTime);
+
+    const glm::vec3 position =
+        backroomsEntity.getPosition();
+
+    const glm::vec3 forward =
+        backroomsEntity.getForward();
+
+    const float baseRotationY = glm::degrees(
         std::atan2(forward.x, forward.z));
 
-    const glm::vec3 modelScale(
-        1.15f,
-        1.50f,
-        1.10f
-    );
-
-    if (animatedKittyModel.isLoaded())
+    if (!hasPreviousPosition)
     {
-        const float groundOffset =
-            -animatedKittyModel.getBoundsMinY() * modelScale.y;
-
-        const glm::vec3 renderPosition(
-            p.x,
-            p.y + groundOffset,
-            p.z);
-
-        animatedKittyModel.draw(
-            animatedShader,
-            renderPosition,
-            modelScale,
-            rotationY);
+        previousPosition = position;
+        hasPreviousPosition = true;
     }
-    else if (entityVisualModel.isLoaded())
+
+    const float movementDistance =
+        glm::length(position - previousPosition);
+
+    const bool isMoving =
+        movementDistance > 0.001f;
+
+    previousPosition = position;
+
+    if (isMoving)
+        idleDuration = 0.0f;
+    else
+        idleDuration += deltaTime;
+
+    lookAroundCooldown = std::max(
+        0.0f,
+        lookAroundCooldown - deltaTime);
+
+    const EntityAnimation currentAnimation =
+        entityAnimatedModel.getCurrentAnimation();
+
+    const bool actionAnimationPlaying =
+        entityAnimatedModel.isAnimationPlaying() &&
+        (currentAnimation == EntityAnimation::Attack ||
+         currentAnimation == EntityAnimation::LookAround);
+
+    // Never interrupt an active attack or look-around animation.
+    if (!actionAnimationPlaying)
     {
-        const float groundOffset =
-            -entityVisualModel.getBoundsMin().y * modelScale.y;
+        if (!isMoving &&
+            idleDuration >= 7.0f &&
+            lookAroundCooldown <= 0.0f)
+        {
+            entityAnimatedModel.playAnimation(
+                EntityAnimation::LookAround,
+                false);
 
-        const glm::vec3 renderPosition(
-            p.x,
-            p.y + groundOffset,
-            p.z);
+            idleDuration = 0.0f;
+            lookAroundCooldown = 14.0f;
+        }
+        else if (isMoving)
+        {
+            const EntityAnimation movementAnimation =
+                backroomsEntity.isChasing()
+                    ? EntityAnimation::Run
+                    : EntityAnimation::Walk;
 
-        entityVisualModel.draw(
-            shader,
-            renderPosition,
-            modelScale,
-            rotationY);
+            entityAnimatedModel.playAnimation(
+                movementAnimation,
+                true);
+        }
+        else
+        {
+            entityAnimatedModel.playAnimation(
+                EntityAnimation::Idle,
+                true);
+        }
     }
+
+    // Uniform scaling preserves the original model proportions.
+    const glm::vec3 modelScale(entityModelScale);
+
+    // Align the animated model with the floor.
+    const float groundOffset =
+        -entityAnimatedModel.getAnimatedBoundsMin().y *
+        entityModelScale;
+
+    const glm::vec3 renderPosition(
+        position.x,
+        position.y + groundOffset,
+        position.z);
+
+    entityAnimatedModel.draw(
+        shader,
+        renderPosition,
+        modelScale,
+        baseRotationY);
 }
 void renderHorrorSilhouette(unsigned int shader)
 {
@@ -3195,92 +3327,332 @@ void drawHudRectangle(
 }
 
 // ============================================================
-// SIMPLE BUILT-IN 5x7 FONT FOR THE GAME OVER SCREEN
+// WINDOWS NATIVE HUD FONT (BAHNSCHRIFT / SEGOE UI FALLBACK)
 // ============================================================
 
-std::array<std::string, 7> getBitmapGlyph(char character)
+unsigned int compileHudFontShader()
 {
-    switch (character)
+    const char *vertexSource = R"(
+        #version 330 core
+        layout (location = 0) in vec2 aPosition;
+        layout (location = 1) in vec2 aTexCoord;
+        out vec2 TexCoord;
+        void main()
+        {
+            TexCoord = aTexCoord;
+            gl_Position = vec4(aPosition, 0.0, 1.0);
+        }
+    )";
+
+    const char *fragmentSource = R"(
+        #version 330 core
+        in vec2 TexCoord;
+        out vec4 FragColor;
+        uniform sampler2D fontAtlas;
+        uniform vec4 textColor;
+        void main()
+        {
+            float coverage = texture(fontAtlas, TexCoord).r;
+            FragColor = vec4(textColor.rgb, textColor.a * coverage);
+        }
+    )";
+
+    auto compileStage = [](GLenum type, const char *source) -> GLuint
     {
-    case 'A':
-        return {"01110", "10001", "10001", "11111", "10001", "10001", "10001"};
-    case 'B':
-        return {"11110", "10001", "10001", "11110", "10001", "10001", "11110"};
-    case 'C':
-        return {"01111", "10000", "10000", "10000", "10000", "10000", "01111"};
-    case 'D':
-        return {"11110", "10001", "10001", "10001", "10001", "10001", "11110"};
-    case 'E':
-        return {"11111", "10000", "10000", "11110", "10000", "10000", "11111"};
-    case 'F':
-        return {"11111", "10000", "10000", "11110", "10000", "10000", "10000"};
-    case 'G':
-        return {"01111", "10000", "10000", "10111", "10001", "10001", "01111"};
-    case 'H':
-        return {"10001", "10001", "10001", "11111", "10001", "10001", "10001"};
-    case 'I':
-        return {"11111", "00100", "00100", "00100", "00100", "00100", "11111"};
-    case 'J':
-        return {"00111", "00010", "00010", "00010", "10010", "10010", "01100"};
-    case 'K':
-        return {"10001", "10010", "10100", "11000", "10100", "10010", "10001"};
-    case 'L':
-        return {"10000", "10000", "10000", "10000", "10000", "10000", "11111"};
-    case 'M':
-        return {"10001", "11011", "10101", "10101", "10001", "10001", "10001"};
-    case 'N':
-        return {"10001", "11001", "10101", "10011", "10001", "10001", "10001"};
-    case 'O':
-        return {"01110", "10001", "10001", "10001", "10001", "10001", "01110"};
-    case 'P':
-        return {"11110", "10001", "10001", "11110", "10000", "10000", "10000"};
-    case 'Q':
-        return {"01110", "10001", "10001", "10001", "10101", "10010", "01101"};
-    case 'R':
-        return {"11110", "10001", "10001", "11110", "10100", "10010", "10001"};
-    case 'S':
-        return {"01111", "10000", "10000", "01110", "00001", "00001", "11110"};
-    case 'T':
-        return {"11111", "00100", "00100", "00100", "00100", "00100", "00100"};
-    case 'U':
-        return {"10001", "10001", "10001", "10001", "10001", "10001", "01110"};
-    case 'V':
-        return {"10001", "10001", "10001", "10001", "10001", "01010", "00100"};
-    case 'W':
-        return {"10001", "10001", "10001", "10101", "10101", "10101", "01010"};
-    case 'X':
-        return {"10001", "10001", "01010", "00100", "01010", "10001", "10001"};
-    case 'Y':
-        return {"10001", "10001", "01010", "00100", "00100", "00100", "00100"};
-    case 'Z':
-        return {"11111", "00001", "00010", "00100", "01000", "10000", "11111"};
-    case '0':
-        return {"01110", "10001", "10011", "10101", "11001", "10001", "01110"};
-    case '1':
-        return {"00100", "01100", "00100", "00100", "00100", "00100", "01110"};
-    case '2':
-        return {"01110", "10001", "00001", "00010", "00100", "01000", "11111"};
-    case '3':
-        return {"11110", "00001", "00001", "01110", "00001", "00001", "11110"};
-    case '4':
-        return {"00010", "00110", "01010", "10010", "11111", "00010", "00010"};
-    case '5':
-        return {"11111", "10000", "10000", "11110", "00001", "00001", "11110"};
-    case '6':
-        return {"01110", "10000", "10000", "11110", "10001", "10001", "01110"};
-    case '7':
-        return {"11111", "00001", "00010", "00100", "01000", "01000", "01000"};
-    case '8':
-        return {"01110", "10001", "10001", "01110", "10001", "10001", "01110"};
-    case '9':
-        return {"01110", "10001", "10001", "01111", "00001", "00001", "01110"};
-    case ':':
-        return {"00000", "00100", "00100", "00000", "00100", "00100", "00000"};
-    case '%':
-        return {"11001", "11010", "00100", "01000", "10110", "00110", "00000"};
-    default:
-        return {"00000", "00000", "00000", "00000", "00000", "00000", "00000"};
+        GLuint shader = glCreateShader(type);
+        glShaderSource(shader, 1, &source, nullptr);
+        glCompileShader(shader);
+        GLint success = GL_FALSE;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
+        if (!success)
+        {
+            GLint length = 0;
+            glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
+            std::string log(static_cast<size_t>(std::max(1, length)), '\0');
+            glGetShaderInfoLog(shader, length, nullptr, log.data());
+            glDeleteShader(shader);
+            throw std::runtime_error("HUD font shader compilation failed: " + log);
+        }
+        return shader;
+    };
+
+    GLuint vertex = compileStage(GL_VERTEX_SHADER, vertexSource);
+    GLuint fragment = 0;
+    GLuint program = 0;
+    try
+    {
+        fragment = compileStage(GL_FRAGMENT_SHADER, fragmentSource);
+        program = glCreateProgram();
+        glAttachShader(program, vertex);
+        glAttachShader(program, fragment);
+        glLinkProgram(program);
+        GLint success = GL_FALSE;
+        glGetProgramiv(program, GL_LINK_STATUS, &success);
+        if (!success)
+        {
+            GLint length = 0;
+            glGetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
+            std::string log(static_cast<size_t>(std::max(1, length)), '\0');
+            glGetProgramInfoLog(program, length, nullptr, log.data());
+            throw std::runtime_error("HUD font shader link failed: " + log);
+        }
     }
+    catch (...)
+    {
+        if (program) glDeleteProgram(program);
+        if (fragment) glDeleteShader(fragment);
+        glDeleteShader(vertex);
+        throw;
+    }
+    glDetachShader(program, vertex);
+    glDetachShader(program, fragment);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    return program;
+}
+
+void setupHudFontRenderer()
+{
+    constexpr int cellWidth = 64;
+    constexpr int cellHeight = 64;
+    constexpr int columns = 16;
+    constexpr int rows = 6;
+    constexpr int atlasWidth = columns * cellWidth;
+    constexpr int atlasHeight = rows * cellHeight;
+
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc)
+        throw std::runtime_error("Could not create Windows font device context.");
+
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ previousBitmap = nullptr;
+    HFONT font = nullptr;
+    HGDIOBJ previousFont = nullptr;
+    void *dibPixels = nullptr;
+
+    try
+    {
+        BITMAPINFO bitmapInfo{};
+        bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bitmapInfo.bmiHeader.biWidth = atlasWidth;
+        bitmapInfo.bmiHeader.biHeight = -atlasHeight; // top-down DIB
+        bitmapInfo.bmiHeader.biPlanes = 1;
+        bitmapInfo.bmiHeader.biBitCount = 32;
+        bitmapInfo.bmiHeader.biCompression = BI_RGB;
+
+        bitmap = CreateDIBSection(dc, &bitmapInfo, DIB_RGB_COLORS, &dibPixels, nullptr, 0);
+        if (!bitmap || !dibPixels)
+            throw std::runtime_error("Could not create the HUD font glyph atlas.");
+        previousBitmap = SelectObject(dc, bitmap);
+        std::memset(dibPixels, 0, static_cast<size_t>(atlasWidth) * atlasHeight * 4);
+
+        auto createFont = [&](const wchar_t *face) -> HFONT
+        {
+            return CreateFontW(
+                44, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+        };
+
+        font = createFont(L"Bahnschrift");
+        if (!font)
+            font = createFont(L"Segoe UI");
+        if (!font)
+            throw std::runtime_error("Could not create Bahnschrift or Segoe UI font.");
+        previousFont = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+
+        TEXTMETRICW metrics{};
+        if (!GetTextMetricsW(dc, &metrics) || metrics.tmHeight <= 0)
+            throw std::runtime_error("Could not read HUD font metrics.");
+        hudFontLineHeight = static_cast<float>(metrics.tmHeight);
+        hudFontAscent = static_cast<float>(metrics.tmAscent);
+
+        // Verify the requested face was actually selected; otherwise use Segoe UI.
+        wchar_t selectedFace[LF_FACESIZE]{};
+        GetTextFaceW(dc, LF_FACESIZE, selectedFace);
+        if (lstrcmpiW(selectedFace, L"Bahnschrift") != 0 && lstrcmpiW(selectedFace, L"Segoe UI") != 0)
+        {
+            SelectObject(dc, previousFont);
+            DeleteObject(font);
+            font = createFont(L"Segoe UI");
+            if (!font)
+                throw std::runtime_error("Segoe UI fallback font is unavailable.");
+            previousFont = SelectObject(dc, font);
+            GetTextFaceW(dc, LF_FACESIZE, selectedFace);
+            if (!GetTextMetricsW(dc, &metrics) || metrics.tmHeight <= 0)
+                throw std::runtime_error("Could not read fallback HUD font metrics.");
+            hudFontLineHeight = static_cast<float>(metrics.tmHeight);
+            hudFontAscent = static_cast<float>(metrics.tmAscent);
+        }
+
+        for (int code = 32; code <= 126; ++code)
+        {
+            const int index = code - 32;
+            const int column = index % columns;
+            const int row = index / columns;
+            const int x = column * cellWidth;
+            const int y = row * cellHeight;
+            wchar_t character = static_cast<wchar_t>(code);
+            SIZE extent{};
+            if (!GetTextExtentPoint32W(dc, &character, 1, &extent))
+                extent.cx = 20;
+            const float advance = static_cast<float>(std::max(1L, extent.cx));
+            TextOutW(dc, x + 2, y + static_cast<int>(std::max(0L, (static_cast<long>(cellHeight) - metrics.tmHeight) / 2)), &character, 1);
+
+            HudFontGlyph &glyph = hudFontGlyphs[static_cast<size_t>(index)];
+            glyph.u0 = static_cast<float>(x) / atlasWidth;
+            glyph.v0 = static_cast<float>(y) / atlasHeight;
+            glyph.u1 = static_cast<float>(x + std::min(cellWidth, static_cast<int>(advance) + 5)) / atlasWidth;
+            glyph.v1 = static_cast<float>(y + cellHeight) / atlasHeight;
+            glyph.advance = advance;
+        }
+
+        std::vector<unsigned char> coverage(static_cast<size_t>(atlasWidth) * atlasHeight);
+        const auto *source = static_cast<const unsigned char *>(dibPixels);
+        for (size_t i = 0; i < coverage.size(); ++i)
+        {
+            const unsigned char blue = source[i * 4 + 0];
+            const unsigned char green = source[i * 4 + 1];
+            const unsigned char red = source[i * 4 + 2];
+            coverage[i] = static_cast<unsigned char>((static_cast<unsigned int>(red) + green + blue) / 3);
+        }
+
+        glGenTextures(1, &hudFontTexture);
+        glBindTexture(GL_TEXTURE_2D, hudFontTexture);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atlasWidth, atlasHeight, 0, GL_RED, GL_UNSIGNED_BYTE, coverage.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        hudFontShader = compileHudFontShader();
+        glGenVertexArrays(1, &hudFontVAO);
+        glGenBuffers(1, &hudFontVBO);
+        glBindVertexArray(hudFontVAO);
+        glBindBuffer(GL_ARRAY_BUFFER, hudFontVBO);
+        glBufferData(GL_ARRAY_BUFFER, 6 * 4 * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)(2 * sizeof(float)));
+        glEnableVertexAttribArray(1);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindVertexArray(0);
+
+        std::cout << "[HUD FONT] Native font atlas initialized: " << ( lstrcmpiW(selectedFace, L"Bahnschrift") == 0 ? "Bahnschrift" : "Segoe UI" ) << std::endl;
+    }
+    catch (...)
+    {
+        if (previousFont && previousFont != HGDI_ERROR) SelectObject(dc, previousFont);
+        if (font) DeleteObject(font);
+        if (previousBitmap && previousBitmap != HGDI_ERROR) SelectObject(dc, previousBitmap);
+        if (bitmap) DeleteObject(bitmap);
+        DeleteDC(dc);
+        if (hudFontTexture) glDeleteTextures(1, &hudFontTexture);
+        if (hudFontVAO) glDeleteVertexArrays(1, &hudFontVAO);
+        if (hudFontVBO) glDeleteBuffers(1, &hudFontVBO);
+        if (hudFontShader) glDeleteProgram(hudFontShader);
+        hudFontTexture = hudFontVAO = hudFontVBO = hudFontShader = 0;
+        throw;
+    }
+
+    if (previousFont && previousFont != HGDI_ERROR) SelectObject(dc, previousFont);
+    if (font) DeleteObject(font);
+    if (previousBitmap && previousBitmap != HGDI_ERROR) SelectObject(dc, previousBitmap);
+    if (bitmap) DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+
+void cleanupHudFontRenderer()
+{
+    if (hudFontTexture) glDeleteTextures(1, &hudFontTexture);
+    if (hudFontVAO) glDeleteVertexArrays(1, &hudFontVAO);
+    if (hudFontVBO) glDeleteBuffers(1, &hudFontVBO);
+    if (hudFontShader) glDeleteProgram(hudFontShader);
+    hudFontTexture = hudFontVAO = hudFontVBO = hudFontShader = 0;
+}
+
+void drawHudTextAt(
+    const std::string &text,
+    float centerX,
+    float centerY,
+    float pixelSize,
+    const glm::vec4 &color)
+{
+    if (text.empty() || !hudFontShader || !hudFontTexture || pixelSize <= 0.0f)
+        return;
+
+    const float targetHeightPixels = pixelSize * 8.4f * (static_cast<float>(HEIGHT) * 0.5f);
+    const float scale = targetHeightPixels / std::max(1.0f, hudFontLineHeight);
+    float totalWidthPixels = 0.0f;
+    for (unsigned char ch : text)
+    {
+        const int code = (ch >= 32 && ch <= 126) ? ch : static_cast<unsigned char>('?');
+        totalWidthPixels += hudFontGlyphs[static_cast<size_t>(code - 32)].advance * scale;
+    }
+
+    const float centerPixelsX = (centerX + 1.0f) * static_cast<float>(WIDTH) * 0.5f;
+    float cursorPixels = centerPixelsX - totalWidthPixels * 0.5f;
+    const float centerPixelsY = (1.0f - centerY) * static_cast<float>(HEIGHT) * 0.5f;
+    const float topPixels = centerPixelsY - targetHeightPixels * 0.5f;
+    const float baselinePixels = topPixels + (hudFontAscent * scale) +
+        std::max(0.0f, (targetHeightPixels - hudFontLineHeight * scale) * 0.5f);
+
+    GLint previousProgram = 0;
+    GLint previousTexture = 0;
+    GLint previousActiveTexture = GL_TEXTURE0;
+    const GLboolean blendWasEnabled = glIsEnabled(GL_BLEND);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(hudFontShader);
+    glUniform1i(glGetUniformLocation(hudFontShader, "fontAtlas"), 0);
+    glUniform4f(glGetUniformLocation(hudFontShader, "textColor"), color.r, color.g, color.b, color.a);
+    glBindTexture(GL_TEXTURE_2D, hudFontTexture);
+    glBindVertexArray(hudFontVAO);
+
+    for (unsigned char ch : text)
+    {
+        const int code = (ch >= 32 && ch <= 126) ? ch : static_cast<unsigned char>('?');
+        const HudFontGlyph &glyph = hudFontGlyphs[static_cast<size_t>(code - 32)];
+        const float advance = glyph.advance * scale;
+        const float quadWidth = std::max(1.0f, advance + 4.0f * scale);
+        const float leftPixels = cursorPixels - 2.0f * scale;
+        const float rightPixels = leftPixels + quadWidth;
+        const float glyphTop = baselinePixels - hudFontAscent * scale -
+            std::max(0.0f, (targetHeightPixels - hudFontLineHeight * scale) * 0.5f);
+        const float glyphBottom = glyphTop + hudFontLineHeight * scale;
+
+        const float left = -1.0f + 2.0f * leftPixels / static_cast<float>(WIDTH);
+        const float right = -1.0f + 2.0f * rightPixels / static_cast<float>(WIDTH);
+        const float top = 1.0f - 2.0f * glyphTop / static_cast<float>(HEIGHT);
+        const float bottom = 1.0f - 2.0f * glyphBottom / static_cast<float>(HEIGHT);
+        const float vertices[] = {
+            left, bottom, glyph.u0, glyph.v1,
+            right, bottom, glyph.u1, glyph.v1,
+            right, top, glyph.u1, glyph.v0,
+            left, bottom, glyph.u0, glyph.v1,
+            right, top, glyph.u1, glyph.v0,
+            left, top, glyph.u0, glyph.v0
+        };
+        glBindBuffer(GL_ARRAY_BUFFER, hudFontVBO);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        cursorPixels += advance;
+    }
+
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+    glUseProgram(static_cast<GLuint>(previousProgram));
+    glActiveTexture(static_cast<GLenum>(previousActiveTexture));
+    if (!blendWasEnabled) glDisable(GL_BLEND);
 }
 
 void drawHudTextCentered(
@@ -3289,41 +3661,7 @@ void drawHudTextCentered(
     float pixelSize,
     const glm::vec4 &color)
 {
-    const float cellAdvance = pixelSize * 1.20f;
-    const float characterAdvance = cellAdvance * 6.0f;
-    const float totalWidth = text.empty()
-                                 ? 0.0f
-                                 : characterAdvance * static_cast<float>(text.size()) - cellAdvance;
-
-    float cursorX = -totalWidth * 0.5f;
-    const float topY = centerY + pixelSize * 3.5f;
-    const float pixelDrawSize = pixelSize * 0.88f;
-
-    for (char character : text)
-    {
-        const auto glyph = getBitmapGlyph(character);
-
-        for (int row = 0; row < 7; ++row)
-        {
-            for (int column = 0; column < 5; ++column)
-            {
-                if (glyph[row][column] != '1')
-                    continue;
-
-                const float left = cursorX + column * cellAdvance;
-                const float top = topY - row * cellAdvance;
-
-                drawHudRectangle(
-                    left,
-                    top - pixelDrawSize,
-                    left + pixelDrawSize,
-                    top,
-                    color);
-            }
-        }
-
-        cursorX += characterAdvance;
-    }
+    drawHudTextAt(text, 0.0f, centerY, pixelSize, color);
 }
 
 void renderGameOverScreen()
@@ -3426,40 +3764,82 @@ void endMenuOverlay()
 
 void drawMenuOption(const std::string &label, float y, bool selected)
 {
+    const float menuX = -0.70f;
     if (selected)
     {
+        // Small left-side selection marker instead of a solid menu panel.
         drawHudRectangle(
-            -0.34f, y - 0.060f, 0.34f, y + 0.060f,
-            glm::vec4(0.55f, 0.43f, 0.12f, 0.30f));
+            -0.91f, y - 0.025f, -0.895f, y + 0.025f,
+            glm::vec4(0.92f, 0.72f, 0.28f, 0.88f));
     }
 
-    drawHudTextCentered(
-        label, y, 0.0115f,
+    drawHudTextAt(
+        label, menuX, y, 0.0145f,
         selected
             ? glm::vec4(1.0f, 0.83f, 0.35f, 1.0f)
-            : glm::vec4(0.88f, 0.88f, 0.84f, 1.0f));
+            : glm::vec4(0.90f, 0.88f, 0.80f, 1.0f));
 }
 
 void renderMainMenu()
 {
-    beginMenuOverlay();
+    // Keep the rendered 3D corridor fully visible. Other menus retain their
+    // existing dark overlay through beginMenuOverlay().
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(hudShader);
+    glUniform1i(
+        glGetUniformLocation(hudShader, "screenEffectEnabled"), 0);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    drawHudTextCentered(
-        "BACKROOMS", 0.48f, 0.027f,
-        glm::vec4(0.94f, 0.87f, 0.63f, 1.0f));
-    drawHudTextCentered(
-        "ENTER THE UNKNOWN", 0.30f, 0.009f,
-        glm::vec4(0.72f, 0.72f, 0.68f, 1.0f));
+    const float time = static_cast<float>(glfwGetTime());
+    const float flicker =
+        0.92f + 0.08f * std::sin(time * 7.3f) * std::sin(time * 2.1f);
 
-    drawMenuOption("START GAME", 0.04f, mainMenuSelection == 0);
-    drawMenuOption("CONTROLS", -0.14f, mainMenuSelection == 1);
+    // Subtle title glow; no opaque background, center rectangle, or framing.
+    drawHudRectangle(
+        -0.94f, 0.70f, -0.40f, 0.79f,
+        glm::vec4(0.32f, 0.27f, 0.12f, 0.035f * flicker));
+
+    // Chromatic glitch title: cyan/green and red offsets.
+    const float glitchOffset = 4.0f / static_cast<float>(WIDTH);
+
+    const float glitchOffsetY = 1.0f / static_cast<float>(HEIGHT);
+    const float boldNudgeX    = 1.1f / static_cast<float>(WIDTH);
+
+    drawHudTextAt(
+        "BACKROOMS", -0.55f - glitchOffset, 0.66f - glitchOffsetY, 0.0315f,
+        glm::vec4(1.0f, 0.08f, 0.28f, 0.80f));
+
+    drawHudTextAt(
+        "BACKROOMS", -0.55f + glitchOffset, 0.66f + glitchOffsetY, 0.0315f,
+        glm::vec4(0.05f, 1.0f, 0.55f, 0.80f));
+
+    // Bold-faux title pass: crisp off-white core with subtle horizontal thickening.
+    drawHudTextAt(
+        "BACKROOMS", -0.55f, 0.66f, 0.0315f,
+        glm::vec4(0.98f, 0.97f, 0.94f, 1.0f));
+    drawHudTextAt(
+        "BACKROOMS", -0.55f + boldNudgeX, 0.66f, 0.0315f,
+        glm::vec4(0.98f, 0.97f, 0.94f, 0.85f));
+
+    // Pixel-style filtering for main menu options only.
+    glBindTexture(GL_TEXTURE_2D, hudFontTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    drawMenuOption("START GAME", 0.02f, mainMenuSelection == 0);
+    drawMenuOption("OPTIONS", -0.15f, mainMenuSelection == 1);
     drawMenuOption("EXIT GAME", -0.32f, mainMenuSelection == 2);
 
-    drawHudTextCentered(
-        "UP DOWN SELECT ENTER CONFIRM", -0.70f, 0.0075f,
-        glm::vec4(0.60f, 0.60f, 0.57f, 1.0f));
+    // Restore smooth font rendering for the rest of the game.
+    glBindTexture(GL_TEXTURE_2D, hudFontTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glBindTexture(GL_TEXTURE_2D, 0);
 
-    endMenuOverlay();
+    glDisable(GL_BLEND);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
 }
 
 void renderPauseMenu()
@@ -3472,7 +3852,7 @@ void renderPauseMenu()
 
     drawMenuOption("RESUME", 0.18f, pauseMenuSelection == 0);
     drawMenuOption("RESTART", 0.02f, pauseMenuSelection == 1);
-    drawMenuOption("CONTROLS", -0.14f, pauseMenuSelection == 2);
+    drawMenuOption("OPTIONS", -0.14f, pauseMenuSelection == 2);
     drawMenuOption("MAIN MENU", -0.30f, pauseMenuSelection == 3);
     drawMenuOption("EXIT GAME", -0.46f, pauseMenuSelection == 4);
 
@@ -3483,28 +3863,75 @@ void renderPauseMenu()
     endMenuOverlay();
 }
 
-void renderControlsMenu()
+void renderOptionsMenu()
 {
     beginMenuOverlay();
 
-    drawHudTextCentered(
-        "CONTROLS", 0.48f, 0.024f,
-        glm::vec4(0.94f, 0.87f, 0.63f, 1.0f));
+    const glm::vec4 headingColor(0.94f, 0.87f, 0.63f, 1.0f);
+    const glm::vec4 textColor(0.90f, 0.90f, 0.86f, 1.0f);
 
-    drawHudTextCentered("WASD MOVE", 0.22f, 0.012f,
-                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
-    drawHudTextCentered("MOUSE LOOK", 0.06f, 0.012f,
-                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
-    drawHudTextCentered("SHIFT SPRINT", -0.10f, 0.012f,
-                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
-    drawHudTextCentered("F FLASHLIGHT", -0.26f, 0.012f,
-                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
-    drawHudTextCentered("ESC PAUSE", -0.42f, 0.012f,
-                        glm::vec4(0.90f, 0.90f, 0.86f, 1.0f));
+    if (optionsPage == 0)
+    {
+        drawHudTextCentered(
+            "OPTIONS", 0.48f, 0.024f, headingColor);
 
-    drawHudTextCentered(
-        "PRESS ENTER TO RETURN", -0.72f, 0.0085f,
-        glm::vec4(0.72f, 0.72f, 0.68f, 1.0f));
+        drawMenuOption("CONTROLS", 0.22f, optionsSelection == 0);
+        drawMenuOption("RESOLUTION", 0.04f, optionsSelection == 1);
+        drawMenuOption("GRAPHICS QUALITY", -0.14f, optionsSelection == 2);
+        drawMenuOption("BACK", -0.32f, optionsSelection == 3);
+
+        drawHudTextCentered(
+            "UP DOWN SELECT ENTER CONFIRM",
+            -0.72f, 0.0085f, textColor);
+    }
+    else if (optionsPage == 1)
+    {
+        drawHudTextCentered(
+            "CONTROLS", 0.48f, 0.024f, headingColor);
+
+        drawHudTextCentered("WASD MOVE", 0.22f, 0.012f, textColor);
+        drawHudTextCentered("MOUSE LOOK", 0.06f, 0.012f, textColor);
+        drawHudTextCentered("SHIFT SPRINT", -0.10f, 0.012f, textColor);
+        drawHudTextCentered("F FLASHLIGHT", -0.26f, 0.012f, textColor);
+        drawHudTextCentered("E INTERACT", -0.42f, 0.012f, textColor);
+
+        drawHudTextCentered(
+            "PRESS ENTER OR ESC TO RETURN",
+            -0.72f, 0.0085f, textColor);
+    }
+    else if (optionsPage == 2)
+    {
+        drawHudTextCentered(
+            "RESOLUTION", 0.48f, 0.024f, headingColor);
+
+        drawHudTextCentered(
+            "DISPLAY SETTINGS", 0.08f, 0.013f, textColor);
+
+        drawHudTextCentered(
+            "RESOLUTION SELECTION COMING NEXT",
+            -0.20f, 0.009f, textColor);
+
+        drawHudTextCentered(
+            "PRESS ENTER OR ESC TO RETURN",
+            -0.72f, 0.0085f, textColor);
+    }
+    else if (optionsPage == 3)
+    {
+        drawHudTextCentered(
+            "GRAPHICS QUALITY", 0.48f, 0.024f, headingColor);
+
+        drawHudTextCentered(
+            "LOW   MEDIUM   HIGH   ULTRA",
+            0.08f, 0.011f, textColor);
+
+        drawHudTextCentered(
+            "QUALITY SETTINGS COMING NEXT",
+            -0.20f, 0.009f, textColor);
+
+        drawHudTextCentered(
+            "PRESS ENTER OR ESC TO RETURN",
+            -0.72f, 0.0085f, textColor);
+    }
 
     endMenuOverlay();
 }
@@ -3764,6 +4191,60 @@ void updatePlayerWindowTitle()
 // MAIN
 // ============================================================
 
+// ============================================================
+// 3D MAIN MENU BACKROOMS CORRIDOR
+// ============================================================
+
+void renderMenuCorridor(unsigned int shader, float time)
+{
+    glUseProgram(shader);
+
+    glUniform1i(glGetUniformLocation(shader, "environmentTexture"), 0);
+    glUniform3f(glGetUniformLocation(shader, "viewPos"), 0.0f, 1.6f, 5.5f);
+
+    glUniform1f(
+        glGetUniformLocation(shader, "roomLightIntensity"),
+        0.76f + 0.10f * std::sin(time * 5.0f));
+
+    glUniform1f(glGetUniformLocation(shader, "fluorescentTime"), time);
+    glUniform3f(glGetUniformLocation(shader, "fogColor"), 0.13f, 0.12f, 0.085f);
+    glUniform1f(glGetUniformLocation(shader, "fogStart"), 8.0f);
+    glUniform1f(glGetUniformLocation(shader, "fogEnd"), 38.0f);
+    glUniform1i(glGetUniformLocation(shader, "fogEnabled"), 1);
+    glUniform1i(glGetUniformLocation(shader, "flashlightEnabled"), 0);
+
+    drawCube(shader, glm::vec3(0.0f, -0.12f, -15.0f),
+        glm::vec3(10.0f, 0.24f, 42.0f), glm::vec3(1.0f),
+        carpetTexture, glm::vec2(2.0f, 18.0f));
+
+    drawCube(shader, glm::vec3(0.0f, 3.45f, -15.0f),
+        glm::vec3(10.0f, 0.24f, 42.0f), glm::vec3(1.0f),
+        ceilingTexture, glm::vec2(2.0f, 18.0f));
+
+    drawCube(shader, glm::vec3(-5.0f, 1.65f, -15.0f),
+        glm::vec3(0.22f, 3.3f, 42.0f), glm::vec3(1.0f),
+        wallpaperTexture, glm::vec2(1.0f, 12.0f));
+
+    drawCube(shader, glm::vec3(5.0f, 1.65f, -15.0f),
+        glm::vec3(0.22f, 3.3f, 42.0f), glm::vec3(1.0f),
+        wallpaperTexture, glm::vec2(1.0f, 12.0f));
+
+    drawCube(shader, glm::vec3(0.0f, 1.65f, -36.0f),
+        glm::vec3(10.0f, 3.3f, 0.25f), glm::vec3(1.0f),
+        wallpaperTexture, glm::vec2(3.0f, 1.0f));
+
+    for (int i = 0; i < 7; ++i)
+    {
+        const float z = 2.0f - static_cast<float>(i) * 5.5f;
+        const float flicker = 0.84f + 0.16f *
+            std::sin(time * 8.0f + static_cast<float>(i) * 1.7f);
+
+        drawCube(shader, glm::vec3(0.0f, 3.28f, z),
+            glm::vec3(1.65f, 0.055f, 0.48f), glm::vec3(flicker),
+            lightTexture, glm::vec2(1.0f), true);
+    }
+}
+
 int main()
 {
     try
@@ -3781,11 +4262,31 @@ int main()
             GLFW_OPENGL_PROFILE,
             GLFW_OPENGL_CORE_PROFILE);
 
+        GLFWmonitor* primaryMonitor = glfwGetPrimaryMonitor();
+        if (!primaryMonitor)
+        {
+            glfwTerminate();
+            throw std::runtime_error(
+                "Failed to find primary monitor.");
+        }
+
+        const GLFWvidmode* videoMode =
+            glfwGetVideoMode(primaryMonitor);
+
+        if (!videoMode)
+        {
+            glfwTerminate();
+            throw std::runtime_error(
+                "Failed to get monitor video mode.");
+        }
+
+        glfwWindowHint(GLFW_REFRESH_RATE, videoMode->refreshRate);
+
         window = glfwCreateWindow(
-            WIDTH,
-            HEIGHT,
+            videoMode->width,
+            videoMode->height,
             "BACKROOMS - Level 0",
-            nullptr,
+            primaryMonitor,
             nullptr);
 
         if (!window)
@@ -3826,7 +4327,7 @@ int main()
         glDisable(GL_CULL_FACE);
 
         unsigned int shader = createShaderProgram();
-        unsigned int animatedShader = createAnimatedShaderProgram();
+        unsigned int entityShader = createEntityShaderProgram();
         AudioManager audio;
 
         audio.initialize(
@@ -3837,6 +4338,7 @@ int main()
         // Existing HUD resources.
         hudShader = createHudShader();
         setupHudGeometry();
+        setupHudFontRenderer();
 
         // Stage 3.6 post-processing resources.
         postProcessShader = createPostProcessShader();
@@ -3869,51 +4371,67 @@ int main()
         const std::string furnitureDirectory =
             std::string(BACKROOMS_ASSET_DIR) + "/models/office/";
 
-        // STAGE 9.0 - LOAD IMPORTED ENTITY MODEL
+                // SLENDER MAN - RIGGED ANIMATED ENTITY
         const std::string entityModelPath =
             std::string(BACKROOMS_ASSET_DIR) +
-            "/models/entities/kitty_-_backrooms_entity.glb";
+            "/models/SlenderMan_BACKROOMS_RIGGED.glb";
 
         const bool entityModelLoaded =
-            entityVisualModel.load(entityModelPath);
+            entityAnimatedModel.load(entityModelPath);
 
         std::cout
-            << "[ENTITY MODEL] Kitty: "
-            << (entityModelLoaded ? "OK" : "FAILED")
+            << "[SLENDER MAN] Model: "
+            << (entityModelLoaded ? "LOADED" : "FAILED")
             << std::endl;
 
         if (entityModelLoaded)
         {
-            // STAGE 9.2 - APPLY KITTY'S NEAR-BLACK COLOR
-            entityVisualModel.setColorOverride(
-                glm::vec3(0.025f, 0.025f, 0.025f));
-            std::cout
-                << "[ENTITY MODEL] Dimensions: "
-                << entityVisualModel.getBoundsMax().x -
-                       entityVisualModel.getBoundsMin().x
-                << " x "
-                << entityVisualModel.getBoundsMax().y -
-                       entityVisualModel.getBoundsMin().y
-                << " x "
-                << entityVisualModel.getBoundsMax().z -
-                       entityVisualModel.getBoundsMin().z
-                << std::endl;
+            const glm::vec3 boundsMin =
+                entityAnimatedModel.getBoundsMin();
+
+            const glm::vec3 boundsMax =
+                entityAnimatedModel.getBoundsMax();
+
+            const float rawHeight =
+                boundsMax.y - boundsMin.y;
+
+            if (rawHeight > 0.001f)
+            {
+                constexpr float TARGET_HEIGHT = 2.4384f;
+
+                entityModelScale =
+                    TARGET_HEIGHT / rawHeight;
+
+                entityAnimatedModel.playAnimation(
+                    EntityAnimation::Idle,
+                    true);
+
+                std::cout
+                    << "[SLENDER MAN] Raw dimensions: "
+                    << boundsMax.x - boundsMin.x << " x "
+                    << rawHeight << " x "
+                    << boundsMax.z - boundsMin.z
+                    << std::endl;
+
+                std::cout
+                    << "[SLENDER MAN] Target height: 8 feet"
+                    << " | Scale: " << entityModelScale
+                    << std::endl;
+
+                std::cout
+                    << "[SLENDER MAN] Five animations initialized."
+                    << std::endl;
+            }
+            else
+            {
+                std::cerr
+                    << "[SLENDER MAN] Invalid model height."
+                    << std::endl;
+
+                entityAnimatedModel.unload();
+            }
         }
-
-        // STAGE 9.5 - LOAD ANIMATED KITTY MODEL
-        const std::string animatedKittyPath =
-            std::string(BACKROOMS_ASSET_DIR) +
-            "/models/entities/kitty_animated.glb";
-
-        const bool animatedKittyLoaded =
-            animatedKittyModel.load(animatedKittyPath);
-
-        std::cout
-            << "[ANIMATED KITTY] "
-            << (animatedKittyLoaded ? "OK" : "FAILED")
-            << std::endl;
-
-        const bool deskLoaded = officeDesk.load(
+const bool deskLoaded = officeDesk.load(
             furnitureDirectory + "office-executive-desk-kit.glb",
             {"LR_*"});
 
@@ -3972,7 +4490,7 @@ int main()
 
         // Initialize local fluorescent light sources.
         setupCeilingLights(shader);
-        setupCeilingLights(animatedShader);
+        setupCeilingLights(entityShader);
 
         auto spawn = maze.cellToWorld(1, 1);
 
@@ -4066,7 +4584,7 @@ int main()
 
             const bool gameplayActive =
                 !gameOver && !victory && !mainMenuActive &&
-                !pauseMenuActive && !controlsMenuActive && !inventoryOpen;
+                !pauseMenuActive && !optionsMenuActive && !inventoryOpen;
 
             // ========================================================
             // STAGE 4.5 - CALCULATE ENVIRONMENTAL WALL DENSITY
@@ -4154,17 +4672,20 @@ int main()
                 damageFlashTimer = std::max(
                     0.0f, damageFlashTimer - deltaTime);
 
-                const bool kittyWasAttacked =
-                    backroomsEntity.update(
+                if (backroomsEntity.update(
                         maze,
                         cameraPosition,
                         deltaTime,
                         playerIsMoving,
-                        playerIsSprinting);
-
-                if (kittyWasAttacked)
+                        playerIsSprinting))
                 {
-                    kittyAttackTimer = 0.8f;
+                    if (entityAnimatedModel.isLoaded())
+                    {
+                        entityAnimatedModel.playAnimation(
+                            EntityAnimation::Attack,
+                            false);
+                    }
+
                     playerHealth = std::max(0.0f, playerHealth - 20.0f);
                     damageFlashTimer = DAMAGE_FLASH_DURATION;
 
@@ -4190,45 +4711,9 @@ int main()
                 if (enemyIsChasing && !wasEnemyChasing && !gameOver)
                 {
                     audio.playChaseTransition();
-                    kittyYellTimer = 1.0f;
                 }
 
                 wasEnemyChasing = enemyIsChasing;
-
-                // STAGE 9.8 - KITTY ANIMATION STATE MACHINE
-                kittyAttackTimer = std::max(
-                    0.0f, kittyAttackTimer - deltaTime);
-
-                kittyYellTimer = std::max(
-                    0.0f, kittyYellTimer - deltaTime);
-
-                if (kittyAttackTimer > 0.0f)
-                {
-                    kittyCurrentAnimation = "Zombie Scratch";
-                }
-                else if (kittyYellTimer > 0.0f)
-                {
-                    kittyCurrentAnimation = "Zombie Yell";
-                }
-                else if (enemyIsChasing)
-                {
-                    kittyCurrentAnimation = "Run Anime";
-                }
-                else if (backroomsEntity.isActive())
-                {
-                    kittyCurrentAnimation = "Zombie Walk 2";
-                }
-                else
-                {
-                    kittyCurrentAnimation = "Zombie Idle";
-                }
-
-                if (animatedKittyModel.isLoaded())
-                {
-                    animatedKittyModel.update(
-                        deltaTime,
-                        kittyCurrentAnimation);
-                }
                 // ========================================================
                 // STAGE 6.1 - UPDATE PSYCHOLOGICAL TENSION
                 // ========================================================
@@ -4340,10 +4825,24 @@ int main()
                     "fluorescentTime"),
                 currentFrame);
 
-            // Camera view.
+            const bool menuSceneActive =
+                mainMenuActive ||
+                (optionsMenuActive && !controlsFromPause);
+
+            const glm::vec3 renderCameraPosition =
+                menuSceneActive
+                    ? glm::vec3(0.0f, 1.6f,
+                        5.5f + 0.08f * std::sin(currentFrame * 0.22f))
+                    : cameraPosition;
+
+            const glm::vec3 renderCameraTarget =
+                menuSceneActive
+                    ? glm::vec3(0.0f, 1.6f, -15.0f)
+                    : cameraPosition + cameraFront;
+
             glm::mat4 view = glm::lookAt(
-                cameraPosition,
-                cameraPosition + cameraFront,
+                renderCameraPosition,
+                renderCameraTarget,
                 cameraUp);
 
             // Projection uses the actual framebuffer dimensions.
@@ -4386,7 +4885,7 @@ int main()
             glUniform3fv(
                 glGetUniformLocation(shader, "viewPos"),
                 1,
-                glm::value_ptr(cameraPosition));
+                glm::value_ptr(renderCameraPosition));
 
             // ========================================================
             // ATMOSPHERIC DISTANCE FOG
@@ -4423,6 +4922,75 @@ int main()
                     "flashlightEnabled"),
                 flashlightEnabled ? 1 : 0);
 
+            if (menuSceneActive)
+            {
+                renderMenuCorridor(shader, currentFrame);
+            }
+            else
+            {
+            glUseProgram(entityShader);
+
+            glUniformMatrix4fv(
+                glGetUniformLocation(entityShader, "view"),
+                1, GL_FALSE, glm::value_ptr(view));
+
+            glUniformMatrix4fv(
+                glGetUniformLocation(entityShader, "projection"),
+                1, GL_FALSE, glm::value_ptr(projection));
+
+            glUniform3f(
+                glGetUniformLocation(entityShader, "lightPos"),
+                0.0f, 3.8f, -5.0f);
+
+            glUniform3fv(
+                glGetUniformLocation(entityShader, "viewPos"),
+                1, glm::value_ptr(cameraPosition));
+
+            glUniform1f(
+                glGetUniformLocation(entityShader, "roomLightIntensity"),
+                fluorescentIntensity);
+
+            glUniform1f(
+                glGetUniformLocation(entityShader, "fluorescentTime"),
+                currentFrame);
+
+            glUniform3f(
+                glGetUniformLocation(entityShader, "fogColor"),
+                0.16f, 0.145f, 0.105f);
+
+            glUniform1f(
+                glGetUniformLocation(entityShader, "fogStart"), 7.0f);
+
+            glUniform1f(
+                glGetUniformLocation(entityShader, "fogEnd"), 28.0f);
+
+            glUniform1i(
+                glGetUniformLocation(entityShader, "fogEnabled"), 1);
+
+            glUniform3fv(
+                glGetUniformLocation(entityShader, "flashlightDirection"),
+                1, glm::value_ptr(cameraFront));
+
+            glUniform1i(
+                glGetUniformLocation(entityShader, "flashlightEnabled"),
+                flashlightEnabled ? 1 : 0);
+
+            glUniform1i(
+                glGetUniformLocation(entityShader, "ceilingLightCount"),
+                static_cast<int>(ceilingLightPositions.size()));
+
+            for (int i = 0;
+                 i < static_cast<int>(ceilingLightPositions.size()); ++i)
+            {
+                const std::string lightName =
+                    "ceilingLightPositions[" + std::to_string(i) + "]";
+
+                glUniform3fv(
+                    glGetUniformLocation(entityShader, lightName.c_str()),
+                    1, glm::value_ptr(ceilingLightPositions[i]));
+            }
+
+            glUseProgram(shader);
             renderRoom(shader, frustumPlanes);
 
             // STAGE 8.5 - RENDER OFFICE FURNITURE
@@ -4502,75 +5070,11 @@ int main()
                 }
             }
 
-            // STAGE 9.7 - CONFIGURE ANIMATED KITTY SCENE SHADER
-            glUseProgram(animatedShader);
-
-            glUniform1i(
-                glGetUniformLocation(animatedShader, "environmentTexture"),
-                0);
-
-            glUniform1f(
-                glGetUniformLocation(animatedShader, "roomLightIntensity"),
-                fluorescentIntensity);
-
-            glUniform1f(
-                glGetUniformLocation(animatedShader, "fluorescentTime"),
-                currentFrame);
-
-            glUniformMatrix4fv(
-                glGetUniformLocation(animatedShader, "view"),
-                1,
-                GL_FALSE,
-                glm::value_ptr(view));
-
-            glUniformMatrix4fv(
-                glGetUniformLocation(animatedShader, "projection"),
-                1,
-                GL_FALSE,
-                glm::value_ptr(projection));
-
-            glUniform3f(
-                glGetUniformLocation(animatedShader, "lightPos"),
-                0.0f, 3.8f, -5.0f);
-
-            glUniform3fv(
-                glGetUniformLocation(animatedShader, "viewPos"),
-                1,
-                glm::value_ptr(cameraPosition));
-
-            glUniform3f(
-                glGetUniformLocation(animatedShader, "fogColor"),
-                0.16f, 0.145f, 0.105f);
-
-            glUniform1f(
-                glGetUniformLocation(animatedShader, "fogStart"),
-                7.0f);
-
-            glUniform1f(
-                glGetUniformLocation(animatedShader, "fogEnd"),
-                28.0f);
-
-            glUniform1i(
-                glGetUniformLocation(animatedShader, "fogEnabled"),
-                1);
-
-            glUniform3fv(
-                glGetUniformLocation(animatedShader, "flashlightDirection"),
-                1,
-                glm::value_ptr(cameraFront));
-
-            glUniform1i(
-                glGetUniformLocation(animatedShader, "flashlightEnabled"),
-                flashlightEnabled ? 1 : 0);
-
             renderSurvivalPickups(shader);
             renderEscapeObjectives(shader);
-            renderBackroomsEntity(shader, animatedShader);
-
-            // Restore the regular scene shader.
-            glUseProgram(shader);
-
+            renderBackroomsEntity(entityShader);
             renderHorrorSilhouette(shader);
+            }
 
             // ========================================================
             // STAGE 3.6 - APPLY FULL-SCREEN POST-PROCESSING
@@ -4645,8 +5149,8 @@ int main()
                 renderGameOverScreen();
             else if (victory)
                 renderVictoryScreen();
-            else if (controlsMenuActive)
-                renderControlsMenu();
+            else if (optionsMenuActive)
+                renderOptionsMenu();
             else if (mainMenuActive)
                 renderMainMenu();
             else if (pauseMenuActive)
@@ -4669,7 +5173,10 @@ int main()
         // Cleanup geometry and shader.
         glDeleteVertexArrays(1, &VAO);
         glDeleteBuffers(1, &VBO);
+
+        glDeleteProgram(entityShader);
         glDeleteProgram(shader);
+        cleanupHudFontRenderer();
         glDeleteProgram(hudShader);
 
         // STAGE 3.6 - CLEANUP POST-PROCESSING RESOURCES
@@ -4699,6 +5206,8 @@ int main()
         officeCabinet.unload();
         officeChair.unload();
 
+        entityAnimatedModel.unload();
+
         audio.shutdown();
         glfwDestroyWindow(window);
         glfwTerminate();
@@ -4713,13 +5222,20 @@ int main()
             << std::endl;
 
         if (window)
+        {
+            glfwMakeContextCurrent(window);
+            cleanupHudFontRenderer();
             glfwDestroyWindow(window);
+        }
 
         glfwTerminate();
 
         return -1;
     }
 }
+
+
+
 
 
 
