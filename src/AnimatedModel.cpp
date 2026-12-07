@@ -259,7 +259,7 @@ struct AnimatedModel::Impl
     double previousAnimationTime = 0.0;
     bool previousAnimationLooping = true;
     float crossfadeTime = 0.0f;
-    static constexpr float CROSSFADE_DURATION = 0.20f;
+    static constexpr float CROSSFADE_DURATION = 0.35f;
 
     bool loaded = false;
 

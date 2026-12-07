@@ -298,14 +298,15 @@ void main()
         float fabricFine = valueNoise(TexCoord * 150.0);
         float fabricBroad = valueNoise(TexCoord * 32.0);
         float skinMottle = valueNoise(TexCoord * 20.0);
+        float skinFine = valueNoise(TexCoord * 85.0);
 
         float skinMask = clamp(SkinRegion, 0.0, 1.0);
 
         float bodyVariation =
-            0.94 + fabricFine * 0.10 + fabricBroad * 0.04;
+            0.82 + fabricFine * 0.24 + fabricBroad * 0.12;
 
         float skinVariation =
-            0.96 + skinMottle * 0.07;
+            0.84 + skinMottle * 0.20 + skinFine * 0.08;
 
         float materialVariation = mix(
             bodyVariation,
