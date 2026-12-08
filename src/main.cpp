@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <random>
+#include <stb_image.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -118,7 +119,7 @@ bool inventoryOpen = false;
 
 float flashlightBattery = 100.0f;
 const float MAX_FLASHLIGHT_BATTERY = 100.0f;
-const float FLASHLIGHT_DRAIN_RATE = 3.5f;
+const float FLASHLIGHT_DRAIN_RATE = 100.0f / 300.0f;
 const float MEDKIT_HEAL_AMOUNT = 45.0f;
 const float BATTERY_RESTORE_AMOUNT = 55.0f;
 
@@ -175,6 +176,7 @@ bool wasEnemyChasing = false;
 unsigned int hudVAO = 0;
 unsigned int hudVBO = 0;
 unsigned int hudShader = 0;
+unsigned int flashlightHudTexture = 0;
 
 // Native Windows font atlas resources (separate from the HUD rectangle renderer).
 struct HudFontGlyph
@@ -194,7 +196,6 @@ unsigned int hudFontShader = 0;
 float hudFontLineHeight = 1.0f;
 float hudFontAscent = 1.0f;
 
-
 // ============================================================
 // 3D WALL GRAFFITI RENDERER (independent of HUD resources).
 struct GraffitiGlyph
@@ -208,6 +209,13 @@ struct GraffitiGlyph
 
 std::array<GraffitiGlyph, 95> graffitiGlyphs{};
 unsigned int graffitiAtlasTexture = 0;
+std::array<GraffitiGlyph, 95> menuGraffitiGlyphs{};
+unsigned int menuGraffitiAtlasTexture = 0;
+unsigned int menuGraffitiSolidTexture = 0;
+unsigned int menuWarningTexture = 0;
+unsigned int menuWarningShader = 0;
+unsigned int menuWarningVAO = 0;
+unsigned int menuWarningVBO = 0;
 unsigned int graffitiVAO = 0;
 unsigned int graffitiVBO = 0;
 unsigned int graffitiShader = 0;
@@ -1006,9 +1014,9 @@ void spawnSurvivalPickups()
         availableCells.end(),
         horrorRandomGenerator);
 
-    const int medkitAmount = std::min(6, static_cast<int>(availableCells.size()));
+    const int medkitAmount = std::min(3, static_cast<int>(availableCells.size()));
     const int batteryAmount = std::min(
-        8,
+        3,
         std::max(0, static_cast<int>(availableCells.size()) - medkitAmount));
 
     int cellIndex = 0;
@@ -1232,10 +1240,8 @@ bool isFurnitureFootprintClear(
 // STAGE 8.8 - PLAYER VS OFFICE FURNITURE COLLISION
 // ============================================================
 
-bool canPlayerOccupyFurnitureSpace(float playerX, float playerZ)
+bool canPlayerOccupyFurnitureSpace(float playerX, float playerZ, float playerRadius = 0.35f)
 {
-    const float playerRadius = 0.35f;
-
     for (const FurniturePlacement &furniture : officeFurniture)
     {
         if (furniture.model == nullptr ||
@@ -2244,9 +2250,7 @@ void restartGame()
     const auto spawn = maze.cellToWorld(1, 1);
     cameraPosition = glm::vec3(spawn.first, 1.6f, spawn.second);
 
-
-    
-// Restore the original camera direction and mouse state.
+    // Restore the original camera direction and mouse state.
     cameraYaw = -90.0f;
     cameraPitch = 0.0f;
     updateCameraDirection();
@@ -3300,6 +3304,198 @@ void createSceneFramebuffer(int width, int height)
         << std::endl;
 }
 
+unsigned int createFlashlightIconShader()
+{
+    const char *vertexSource = R"(
+        #version 330 core
+        layout (location = 0) in vec2 aPosition;
+        layout (location = 1) in vec2 aTexCoord;
+        out vec2 TexCoord;
+
+        void main()
+        {
+            TexCoord = aTexCoord;
+            gl_Position = vec4(aPosition, 0.0, 1.0);
+        }
+    )";
+
+    const char *fragmentSource = R"(
+        #version 330 core
+        in vec2 TexCoord;
+        out vec4 FragColor;
+
+        uniform sampler2D iconTexture;
+        uniform vec3 iconTint;
+
+        void main()
+        {
+            vec4 sampled = texture(iconTexture, TexCoord);
+            FragColor = vec4(sampled.rgb * iconTint, sampled.a);
+        }
+    )";
+
+    unsigned int vertexShader =
+        compileShader(GL_VERTEX_SHADER, vertexSource);
+    unsigned int fragmentShader =
+        compileShader(GL_FRAGMENT_SHADER, fragmentSource);
+
+    unsigned int program = glCreateProgram();
+    glAttachShader(program, vertexShader);
+    glAttachShader(program, fragmentShader);
+    glLinkProgram(program);
+
+    int success = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &success);
+
+    if (!success)
+    {
+        char infoLog[1024]{};
+        glGetProgramInfoLog(program, sizeof(infoLog), nullptr, infoLog);
+        std::cerr << "[HUD] Flashlight icon shader link failed: "
+                  << infoLog << "\n";
+        glDeleteProgram(program);
+        program = 0;
+    }
+
+    glDeleteShader(vertexShader);
+    glDeleteShader(fragmentShader);
+
+    return program;
+}
+unsigned int loadFlashlightHudTexture()
+{
+    const std::string path =
+        std::string(BACKROOMS_ASSET_DIR) + "/textures/flashlight_icon.png";
+
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+
+    stbi_uc *pixels = stbi_load(
+        path.c_str(), &width, &height, &channels, STBI_rgb_alpha);
+
+    if (!pixels)
+    {
+        std::cerr << "[HUD] Failed to load flashlight icon: "
+                  << path << " (" << stbi_failure_reason() << ")\n";
+        return 0;
+    }
+
+    unsigned int texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    glTexImage2D(
+        GL_TEXTURE_2D, 0, GL_RGBA8,
+        width, height, 0,
+        GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    stbi_image_free(pixels);
+
+    std::cout << "[HUD] Flashlight icon loaded: "
+              << width << "x" << height << "\n";
+
+    return texture;
+}
+unsigned int flashlightIconShader = 0;
+unsigned int flashlightIconVAO = 0;
+unsigned int flashlightIconVBO = 0;
+
+void setupFlashlightIconRenderer()
+{
+    flashlightIconShader = createFlashlightIconShader();
+    flashlightHudTexture = loadFlashlightHudTexture();
+
+    const float vertices[] = {
+        0.755f, -0.930f, 0.0f, 1.0f,
+        0.805f, -0.930f, 1.0f, 1.0f,
+        0.805f, -0.880f, 1.0f, 0.0f,
+
+        0.755f, -0.930f, 0.0f, 1.0f,
+        0.805f, -0.880f, 1.0f, 0.0f,
+        0.755f, -0.880f, 0.0f, 0.0f
+    };
+
+    glGenVertexArrays(1, &flashlightIconVAO);
+    glGenBuffers(1, &flashlightIconVBO);
+
+    glBindVertexArray(flashlightIconVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, flashlightIconVBO);
+    glBufferData(
+        GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+
+    glVertexAttribPointer(
+        0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
+    glEnableVertexAttribArray(0);
+
+    glVertexAttribPointer(
+        1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
+        (void *)(2 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+}
+
+void drawFlashlightIcon()
+{
+    if (!flashlightIconShader ||
+        !flashlightHudTexture ||
+        !flashlightIconVAO)
+        return;
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    glUseProgram(flashlightIconShader);
+
+    const glm::vec3 tint = flashlightEnabled
+        ? glm::vec3(1.0f, 1.0f, 1.0f)
+        : glm::vec3(0.42f, 0.42f, 0.42f);
+
+    glUniform3fv(
+        glGetUniformLocation(flashlightIconShader, "iconTint"),
+        1, glm::value_ptr(tint));
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, flashlightHudTexture);
+    glUniform1i(
+        glGetUniformLocation(flashlightIconShader, "iconTexture"), 0);
+
+    glBindVertexArray(flashlightIconVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glUseProgram(0);
+
+    glDisable(GL_BLEND);
+}
+
+void cleanupFlashlightIconRenderer()
+{
+    if (flashlightHudTexture)
+        glDeleteTextures(1, &flashlightHudTexture);
+    if (flashlightIconVAO)
+        glDeleteVertexArrays(1, &flashlightIconVAO);
+    if (flashlightIconVBO)
+        glDeleteBuffers(1, &flashlightIconVBO);
+    if (flashlightIconShader)
+        glDeleteProgram(flashlightIconShader);
+
+    flashlightHudTexture = 0;
+    flashlightIconVAO = 0;
+    flashlightIconVBO = 0;
+    flashlightIconShader = 0;
+}
 void setupHudGeometry()
 {
     glGenVertexArrays(1, &hudVAO);
@@ -3420,8 +3616,10 @@ unsigned int compileHudFontShader()
     }
     catch (...)
     {
-        if (program) glDeleteProgram(program);
-        if (fragment) glDeleteShader(fragment);
+        if (program)
+            glDeleteProgram(program);
+        if (fragment)
+            glDeleteShader(fragment);
         glDeleteShader(vertex);
         throw;
     }
@@ -3490,8 +3688,7 @@ unsigned int compileGraffitiShader()
             glGetShaderInfoLog(shader, length, nullptr, log.data());
             glDeleteShader(shader);
             throw std::runtime_error(
-                "Graffiti shader compilation failed: " + log
-            );
+                "Graffiti shader compilation failed: " + log);
         }
 
         return shader;
@@ -3520,14 +3717,15 @@ unsigned int compileGraffitiShader()
             std::string log(static_cast<size_t>(std::max(1, length)), '\0');
             glGetProgramInfoLog(program, length, nullptr, log.data());
             throw std::runtime_error(
-                "Graffiti shader link failed: " + log
-            );
+                "Graffiti shader link failed: " + log);
         }
     }
     catch (...)
     {
-        if (program) glDeleteProgram(program);
-        if (fragment) glDeleteShader(fragment);
+        if (program)
+            glDeleteProgram(program);
+        if (fragment)
+            glDeleteShader(fragment);
         glDeleteShader(vertex);
         throw;
     }
@@ -3670,27 +3868,39 @@ void setupHudFontRenderer()
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         glBindVertexArray(0);
 
-        std::cout << "[HUD FONT] Native font atlas initialized: " << ( lstrcmpiW(selectedFace, L"Bahnschrift") == 0 ? "Bahnschrift" : "Segoe UI" ) << std::endl;
+        std::cout << "[HUD FONT] Native font atlas initialized: " << (lstrcmpiW(selectedFace, L"Bahnschrift") == 0 ? "Bahnschrift" : "Segoe UI") << std::endl;
     }
     catch (...)
     {
-        if (previousFont && previousFont != HGDI_ERROR) SelectObject(dc, previousFont);
-        if (font) DeleteObject(font);
-        if (previousBitmap && previousBitmap != HGDI_ERROR) SelectObject(dc, previousBitmap);
-        if (bitmap) DeleteObject(bitmap);
+        if (previousFont && previousFont != HGDI_ERROR)
+            SelectObject(dc, previousFont);
+        if (font)
+            DeleteObject(font);
+        if (previousBitmap && previousBitmap != HGDI_ERROR)
+            SelectObject(dc, previousBitmap);
+        if (bitmap)
+            DeleteObject(bitmap);
         DeleteDC(dc);
-        if (hudFontTexture) glDeleteTextures(1, &hudFontTexture);
-        if (hudFontVAO) glDeleteVertexArrays(1, &hudFontVAO);
-        if (hudFontVBO) glDeleteBuffers(1, &hudFontVBO);
-        if (hudFontShader) glDeleteProgram(hudFontShader);
+        if (hudFontTexture)
+            glDeleteTextures(1, &hudFontTexture);
+        if (hudFontVAO)
+            glDeleteVertexArrays(1, &hudFontVAO);
+        if (hudFontVBO)
+            glDeleteBuffers(1, &hudFontVBO);
+        if (hudFontShader)
+            glDeleteProgram(hudFontShader);
         hudFontTexture = hudFontVAO = hudFontVBO = hudFontShader = 0;
         throw;
     }
 
-    if (previousFont && previousFont != HGDI_ERROR) SelectObject(dc, previousFont);
-    if (font) DeleteObject(font);
-    if (previousBitmap && previousBitmap != HGDI_ERROR) SelectObject(dc, previousBitmap);
-    if (bitmap) DeleteObject(bitmap);
+    if (previousFont && previousFont != HGDI_ERROR)
+        SelectObject(dc, previousFont);
+    if (font)
+        DeleteObject(font);
+    if (previousBitmap && previousBitmap != HGDI_ERROR)
+        SelectObject(dc, previousBitmap);
+    if (bitmap)
+        DeleteObject(bitmap);
     DeleteDC(dc);
 }
 
@@ -3784,8 +3994,8 @@ void setupGraffitiRenderer()
                     dc,
                     x + 5,
                     y + std::max(
-                        0L,
-                        (static_cast<LONG>(cellHeight) - metrics.tmHeight) / 2),
+                            0L,
+                            (static_cast<LONG>(cellHeight) - metrics.tmHeight) / 2),
                     &character,
                     1);
             }
@@ -3794,7 +4004,8 @@ void setupGraffitiRenderer()
             glyph.u0 = static_cast<float>(x) / atlasWidth;
             glyph.v0 = static_cast<float>(y) / atlasHeight;
             glyph.u1 = static_cast<float>(
-                x + std::min(cellWidth, static_cast<int>(std::max(12L, extent.cx + 12L)))) / atlasWidth;
+                           x + std::min(cellWidth, static_cast<int>(std::max(12L, extent.cx + 12L)))) /
+                       atlasWidth;
             glyph.v1 = static_cast<float>(y + cellHeight) / atlasHeight;
             glyph.advance = static_cast<float>(std::max(12L, extent.cx));
         }
@@ -3898,6 +4109,140 @@ void setupGraffitiRenderer()
         DeleteObject(bitmap);
     DeleteDC(dc);
 }
+void setupMenuGraffitiFont()
+{
+    constexpr int cellWidth = 96, cellHeight = 96;
+    constexpr int columns = 16, rows = 6;
+    constexpr int atlasWidth = columns * cellWidth;
+    constexpr int atlasHeight = rows * cellHeight;
+
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc)
+        throw std::runtime_error("Could not create menu graffiti font DC.");
+
+    HBITMAP bitmap = nullptr;
+    HFONT font = nullptr;
+    HGDIOBJ oldBitmap = nullptr;
+    HGDIOBJ oldFont = nullptr;
+    void *dibPixels = nullptr;
+
+    try
+    {
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = atlasWidth;
+        info.bmiHeader.biHeight = -atlasHeight;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+
+        bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &dibPixels, nullptr, 0);
+        if (!bitmap || !dibPixels)
+            throw std::runtime_error("Could not create menu graffiti atlas.");
+
+        oldBitmap = SelectObject(dc, bitmap);
+        std::memset(dibPixels, 0, static_cast<size_t>(atlasWidth) * atlasHeight * 4);
+
+        font = CreateFontW(
+            72, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Chiller");
+
+        if (!font)
+            font = CreateFontW(
+                72, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Viner Hand ITC");
+
+        if (!font)
+            throw std::runtime_error("Could not create horror font.");
+
+        oldFont = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+
+        TEXTMETRICW metrics{};
+        if (!GetTextMetricsW(dc, &metrics))
+            throw std::runtime_error("Could not read horror font metrics.");
+
+        for (int code = 32; code <= 126; ++code)
+        {
+            const int index = code - 32;
+            const int x = (index % columns) * cellWidth;
+            const int y = (index / columns) * cellHeight;
+            const wchar_t character = static_cast<wchar_t>(code);
+            SIZE extent{};
+
+            if (!GetTextExtentPoint32W(dc, &character, 1, &extent))
+                extent.cx = 36;
+
+            if (character != L' ')
+                TextOutW(dc, x + 5,
+                    y + std::max(0L, (static_cast<LONG>(cellHeight) - metrics.tmHeight) / 2),
+                    &character, 1);
+
+            GraffitiGlyph &glyph = menuGraffitiGlyphs[index];
+            glyph.u0 = static_cast<float>(x) / atlasWidth;
+            glyph.v0 = static_cast<float>(y) / atlasHeight;
+            glyph.u1 = static_cast<float>(
+                x + std::min(cellWidth, static_cast<int>(std::max(12L, extent.cx + 12L)))) / atlasWidth;
+            glyph.v1 = static_cast<float>(y + cellHeight) / atlasHeight;
+            glyph.advance = static_cast<float>(std::max(12L, extent.cx));
+        }
+
+        std::vector<unsigned char> coverage(
+            static_cast<size_t>(atlasWidth) * atlasHeight);
+        const auto *pixels = static_cast<const unsigned char *>(dibPixels);
+
+        for (size_t i = 0; i < coverage.size(); ++i)
+        {
+            coverage[i] = static_cast<unsigned char>(
+                (static_cast<unsigned int>(pixels[i * 4]) +
+                 pixels[i * 4 + 1] + pixels[i * 4 + 2]) / 3);
+        }
+
+        glGenTextures(1, &menuGraffitiAtlasTexture);
+        glBindTexture(GL_TEXTURE_2D, menuGraffitiAtlasTexture);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atlasWidth, atlasHeight,
+                     0, GL_RED, GL_UNSIGNED_BYTE, coverage.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        const unsigned char solidPixel = 255;
+        glGenTextures(1, &menuGraffitiSolidTexture);
+    
+
+    glBindTexture(GL_TEXTURE_2D, menuGraffitiSolidTexture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 1, 1, 0, GL_RED, GL_UNSIGNED_BYTE, &solidPixel);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        std::cout << "[MENU DOODLE] Chiller horror font atlas initialized." << std::endl;
+    }
+    catch (...)
+    {
+        if (oldFont && oldFont != HGDI_ERROR) SelectObject(dc, oldFont);
+        if (font) DeleteObject(font);
+        if (oldBitmap && oldBitmap != HGDI_ERROR) SelectObject(dc, oldBitmap);
+        if (bitmap) DeleteObject(bitmap);
+        DeleteDC(dc);
+        if (menuGraffitiAtlasTexture)
+            glDeleteTextures(1, &menuGraffitiAtlasTexture);
+        menuGraffitiAtlasTexture = 0;
+        throw;
+    }
+
+    if (oldFont && oldFont != HGDI_ERROR) SelectObject(dc, oldFont);
+    if (font) DeleteObject(font);
+    if (oldBitmap && oldBitmap != HGDI_ERROR) SelectObject(dc, oldBitmap);
+    if (bitmap) DeleteObject(bitmap);
+    DeleteDC(dc);
+}
 void configureGraffitiWall(const Maze &targetMaze, const glm::vec3 &spawnPosition)
 {
     graffitiWallConfigured = false;
@@ -3923,8 +4268,8 @@ void configureGraffitiWall(const Maze &targetMaze, const glm::vec3 &spawnPositio
                     walkablePosition.x - spawnPosition.x,
                     walkablePosition.z - spawnPosition.z));
 
-            const int rowOffsets[] = { -1, 1, 0, 0 };
-            const int colOffsets[] = { 0, 0, -1, 1 };
+            const int rowOffsets[] = {-1, 1, 0, 0};
+            const int colOffsets[] = {0, 0, -1, 1};
 
             for (int direction = 0; direction < 4; ++direction)
             {
@@ -3984,8 +4329,7 @@ void drawWallGraffiti(
     const std::array<std::string, 3> lines = {
         "STAY QUIET.",
         "HE IS",
-        "LISTENING."
-    };
+        "LISTENING."};
 
     constexpr float glyphHeight = 0.42f;
     constexpr float glyphScale = 0.0042f;
@@ -4067,10 +4411,7 @@ void drawWallGraffiti(
                 const float rotatedY =
                     localX * sine + localY * cosine;
 
-                return graffitiWallPosition
-                    + graffitiWallRight * rotatedX
-                    + up * rotatedY
-                    + graffitiWallNormal * 0.002f;
+                return graffitiWallPosition + graffitiWallRight * rotatedX + up * rotatedY + graffitiWallNormal * 0.002f;
             };
 
             const glm::vec3 topLeft =
@@ -4203,8 +4544,561 @@ void drawWallGraffiti(
 
     glUseProgram(static_cast<GLuint>(previousProgram));
 }
+unsigned int compileMenuWarningShader()
+{
+    const char *vs = R"(
+        #version 330 core
+        layout(location=0) in vec3 aPos;
+        layout(location=1) in vec2 aUV;
+        uniform mat4 view;
+        uniform mat4 projection;
+        out vec2 uv;
+        void main() {
+            uv = aUV;
+            gl_Position = projection * view * vec4(aPos, 1.0);
+        }
+    )";
+    const char *fs = R"(
+        #version 330 core
+        in vec2 uv;
+        uniform sampler2D wallTexture;
+        out vec4 FragColor;
+        void main() {
+            FragColor = texture(wallTexture, uv);
+        }
+    )";
+
+    auto compile = [](GLenum type, const char *source) -> GLuint {
+        GLuint shader = glCreateShader(type);
+        glShaderSource(shader, 1, &source, nullptr);
+        glCompileShader(shader);
+        GLint ok = GL_FALSE;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            char log[2048]{};
+            glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+            glDeleteShader(shader);
+            throw std::runtime_error(std::string("Menu warning shader: ") + log);
+        }
+        return shader;
+    };
+
+    GLuint vertex = compile(GL_VERTEX_SHADER, vs);
+    GLuint fragment = 0;
+    try {
+        fragment = compile(GL_FRAGMENT_SHADER, fs);
+        GLuint program = glCreateProgram();
+        glAttachShader(program, vertex);
+        glAttachShader(program, fragment);
+        glLinkProgram(program);
+        GLint ok = GL_FALSE;
+        glGetProgramiv(program, GL_LINK_STATUS, &ok);
+        glDeleteShader(vertex);
+        glDeleteShader(fragment);
+        if (!ok) {
+            char log[2048]{};
+            glGetProgramInfoLog(program, sizeof(log), nullptr, log);
+            glDeleteProgram(program);
+            throw std::runtime_error(std::string("Menu warning shader link: ") + log);
+        }
+        return program;
+    }
+    catch (...) {
+        glDeleteShader(vertex);
+        if (fragment) glDeleteShader(fragment);
+        throw;
+    }
+}
+
+void setupMenuWarningTexture()
+{
+    const std::string path = "assets/textures/menu_warning_wall.bmp";
+    std::ifstream file(path, std::ios::binary);
+    if (!file) throw std::runtime_error("Cannot open " + path);
+
+    unsigned char header[54]{};
+    file.read(reinterpret_cast<char*>(header), 54);
+    if (!file || header[0] != 'B' || header[1] != 'M')
+        throw std::runtime_error("Invalid menu warning BMP.");
+
+    auto u32 = [&](int i) -> unsigned int {
+        return static_cast<unsigned int>(header[i]) |
+            (static_cast<unsigned int>(header[i+1]) << 8) |
+            (static_cast<unsigned int>(header[i+2]) << 16) |
+            (static_cast<unsigned int>(header[i+3]) << 24);
+    };
+    auto u16 = [&](int i) -> unsigned int {
+        return static_cast<unsigned int>(header[i]) |
+            (static_cast<unsigned int>(header[i+1]) << 8);
+    };
+
+    const unsigned int offset = u32(10);
+    const int width = static_cast<int>(u32(18));
+    const int signedHeight = static_cast<int>(u32(22));
+    const unsigned int bpp = u16(28);
+    if (width <= 0 || signedHeight == 0 || (bpp != 24 && bpp != 32))
+        throw std::runtime_error("Unsupported menu warning BMP format.");
+
+    const int height = signedHeight < 0 ? -signedHeight : signedHeight;
+    const int channels = static_cast<int>(bpp / 8);
+    const unsigned int stride = (static_cast<unsigned int>(width * channels) + 3u) & ~3u;
+    std::vector<unsigned char> raw(static_cast<size_t>(stride) * height);
+    file.seekg(offset, std::ios::beg);
+    file.read(reinterpret_cast<char*>(raw.data()), raw.size());
+    if (!file) throw std::runtime_error("Could not read menu warning BMP pixels.");
+
+    std::vector<unsigned char> rgb(static_cast<size_t>(width) * height * 3);
+    for (int y = 0; y < height; ++y) {
+        const int sourceY = signedHeight > 0 ? height - 1 - y : y;
+        for (int x = 0; x < width; ++x) {
+            const size_t src = static_cast<size_t>(sourceY) * stride + x * channels;
+            const size_t dst = (static_cast<size_t>(y) * width + x) * 3;
+            rgb[dst] = raw[src + 2];
+            rgb[dst + 1] = raw[src + 1];
+            rgb[dst + 2] = raw[src];
+        }
+    }
+
+    glGenTextures(1, &menuWarningTexture);
+    glBindTexture(GL_TEXTURE_2D, menuWarningTexture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0,
+                 GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    menuWarningShader = compileMenuWarningShader();
+
+    const float vertices[] = {
+        -1.15f,-0.67f,0.0f, 0.0f,1.0f,
+         1.15f,-0.67f,0.0f, 1.0f,1.0f,
+         1.15f, 0.67f,0.0f, 1.0f,0.0f,
+        -1.15f,-0.67f,0.0f, 0.0f,1.0f,
+         1.15f, 0.67f,0.0f, 1.0f,0.0f,
+        -1.15f, 0.67f,0.0f, 0.0f,0.0f
+    };
+
+    glGenVertexArrays(1, &menuWarningVAO);
+    glGenBuffers(1, &menuWarningVBO);
+    glBindVertexArray(menuWarningVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, menuWarningVBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float),
+                          reinterpret_cast<void*>(3 * sizeof(float)));
+    glBindVertexArray(0);
+    std::cout << "[MENU] Realistic warning wall texture loaded." << std::endl;
+}
+
+void drawMenuWarningTexture(const glm::mat4 &view, const glm::mat4 &projection)
+{
+    if (!menuWarningShader || !menuWarningTexture) return;
+
+    const glm::vec3 origin(4.875f, 2.0f, 1.0f);
+    const glm::vec3 right(0.0f, 0.0f, 1.0f);
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const glm::vec3 normal(-1.0f, 0.0f, 0.0f);
+
+    glm::mat4 model(1.0f);
+    model[3] = glm::vec4(origin + normal * 0.012f, 1.0f);
+
+    const float vertices[] = {
+        -1.15f,-0.67f,0.0f, 0.0f,1.0f,
+         1.15f,-0.67f,0.0f, 1.0f,1.0f,
+         1.15f, 0.67f,0.0f, 1.0f,0.0f,
+        -1.15f,-0.67f,0.0f, 0.0f,1.0f,
+         1.15f, 0.67f,0.0f, 1.0f,0.0f,
+        -1.15f, 0.67f,0.0f, 0.0f,0.0f
+    };
+    std::vector<float> world;
+    world.reserve(30);
+    for (int i = 0; i < 6; ++i) {
+        glm::vec3 p = origin + right * vertices[i*5] +
+                      up * vertices[i*5+1] + normal * 0.012f;
+        world.insert(world.end(), {p.x,p.y,p.z,vertices[i*5+3],vertices[i*5+4]});
+    }
+
+    GLint oldProgram = 0, oldVAO = 0, oldTexture = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &oldProgram);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVAO);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTexture);
+
+    glUseProgram(menuWarningShader);
+    glUniformMatrix4fv(glGetUniformLocation(menuWarningShader, "view"),
+                       1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(glGetUniformLocation(menuWarningShader, "projection"),
+                       1, GL_FALSE, glm::value_ptr(projection));
+    glUniform1i(glGetUniformLocation(menuWarningShader, "wallTexture"), 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, menuWarningTexture);
+    glBindVertexArray(menuWarningVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, menuWarningVBO);
+    glBufferData(GL_ARRAY_BUFFER, world.size() * sizeof(float), world.data(), GL_DYNAMIC_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(oldTexture));
+    glBindVertexArray(static_cast<GLuint>(oldVAO));
+    glUseProgram(static_cast<GLuint>(oldProgram));
+}
+
+void drawMenuWallDoodle(const glm::mat4 &view, const glm::mat4 &projection)
+{
+    if (!graffitiShader || !menuGraffitiAtlasTexture || !menuGraffitiSolidTexture || !graffitiVAO || !graffitiVBO)
+        return;
+
+    const std::array<std::string, 2> lines = {
+        "DON'T LOOK",
+        "BACK."};
+
+    const glm::vec3 origin(4.875f, 2.0f, 1.0f);
+    const glm::vec3 right(0.0f, 0.0f, 1.0f);
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const glm::vec3 normal(-1.0f, 0.0f, 0.0f);
+
+    constexpr float glyphScale = 0.0042f;
+    constexpr float glyphHeight = 0.46f;
+    constexpr float letterSpacing = 0.025f;
+    constexpr float lineSpacing = 0.58f;
+
+    std::vector<float> vertices;
+    vertices.reserve(1200);
+
+    for (size_t row = 0; row < lines.size(); ++row)
+    {
+        const std::string &line = lines[row];
+        float lineWidth = 0.0f;
+
+        for (unsigned char c : line)
+        {
+            if (c >= 32 && c <= 126)
+                lineWidth += menuGraffitiGlyphs[c - 32].advance * glyphScale + letterSpacing;
+        }
+
+        lineWidth = std::max(0.0f, lineWidth - letterSpacing);
+        float cursor = -lineWidth * 0.5f;
+        const float baseline = 0.30f - static_cast<float>(row) * lineSpacing;
+
+        for (unsigned char c : line)
+        {
+            if (c < 32 || c > 126)
+                continue;
+
+            const GraffitiGlyph &g = menuGraffitiGlyphs[c - 32];
+            const float advance = g.advance * glyphScale;
+
+            if (c == ' ')
+            {
+                cursor += advance + letterSpacing;
+                continue;
+            }
+
+            const float width = std::max(0.06f, advance);
+            const float x = cursor + advance * 0.5f;
+
+            auto pos = [&](float px, float py)
+            {
+                return origin + right * px + up * py + normal * 0.004f;
+            };
+
+            const glm::vec3 tl = pos(x - width * 0.5f, baseline + glyphHeight * 0.5f);
+            const glm::vec3 bl = pos(x - width * 0.5f, baseline - glyphHeight * 0.5f);
+            const glm::vec3 br = pos(x + width * 0.5f, baseline - glyphHeight * 0.5f);
+            const glm::vec3 tr = pos(x + width * 0.5f, baseline + glyphHeight * 0.5f);
+
+            auto add = [&](const glm::vec3 &p, float u, float v)
+            {
+                vertices.insert(vertices.end(), {p.x, p.y, p.z, u, v});
+            };
+
+            add(tl, g.u0, g.v0);
+            add(bl, g.u0, g.v1);
+            add(br, g.u1, g.v1);
+            add(tl, g.u0, g.v0);
+            add(br, g.u1, g.v1);
+            add(tr, g.u1, g.v0);
+
+            cursor += advance + letterSpacing;
+        }
+    }
+
+    GLint oldProgram = 0, oldVAO = 0, oldBuffer = 0;
+    GLint oldActiveTexture = 0, oldTexture = 0;
+    GLint oldSrcRGB = 0, oldDstRGB = 0, oldSrcAlpha = 0, oldDstAlpha = 0;
+    GLboolean oldDepthMask = GL_TRUE;
+
+    glGetIntegerv(GL_CURRENT_PROGRAM, &oldProgram);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVAO);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &oldBuffer);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &oldActiveTexture);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTexture);
+    glGetIntegerv(GL_BLEND_SRC_RGB, &oldSrcRGB);
+    glGetIntegerv(GL_BLEND_DST_RGB, &oldDstRGB);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &oldSrcAlpha);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &oldDstAlpha);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &oldDepthMask);
+
+    const GLboolean oldBlend = glIsEnabled(GL_BLEND);
+    const GLboolean oldDepthTest = glIsEnabled(GL_DEPTH_TEST);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    glUseProgram(graffitiShader);
+    glUniformMatrix4fv(glGetUniformLocation(graffitiShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(glGetUniformLocation(graffitiShader, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
+    glUniform4f(glGetUniformLocation(graffitiShader, "inkColor"), 0.24f, 0.035f, 0.025f, 0.88f);
+    glUniform1i(glGetUniformLocation(graffitiShader, "graffitiAtlas"), 0);
+
+    glBindTexture(GL_TEXTURE_2D, menuGraffitiAtlasTexture);
+    glBindVertexArray(graffitiVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, graffitiVBO);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)), vertices.data(), GL_DYNAMIC_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 5));
+    // MENU_DOODLE_EYE_BLOOD: distressed eye with blood crossing the warning.
+    std::vector<float> eyeFill, eyeInk, irisVertices, pupilVertices, bloodVertices, bloodHighlights, clawVertices;
+
+    auto shapePos = [&](float x, float y, float offset = 0.006f)
+    {
+        return origin + right * x + up * y + normal * offset;
+    };
+
+    auto vertex = [&](std::vector<float>& out, float x, float y, float offset = 0.006f)
+    {
+        glm::vec3 p = shapePos(x, y, offset);
+        out.insert(out.end(), {p.x, p.y, p.z, 0.5f, 0.5f});
+    };
+
+    auto triangle = [&](std::vector<float>& out, float ax, float ay, float bx, float by, float cx, float cy)
+    {
+        vertex(out, ax, ay); vertex(out, bx, by); vertex(out, cx, cy);
+    };
+
+    auto stroke = [&](std::vector<float>& out, float x1, float y1, float x2, float y2, float width)
+    {
+        glm::vec2 d(x2 - x1, y2 - y1);
+        float len = glm::length(d);
+        if (len < 0.0001f) return;
+        d /= len;
+        glm::vec2 n(-d.y * width * 0.5f, d.x * width * 0.5f);
+        triangle(out, x1+n.x,y1+n.y, x1-n.x,y1-n.y, x2-n.x,y2-n.y);
+        triangle(out, x1+n.x,y1+n.y, x2-n.x,y2-n.y, x2+n.x,y2+n.y);
+    };
+
+
+    // Jagged claw marks surrounding and tearing through the warning.
+    stroke(clawVertices,-1.00f,0.43f,-0.79f,0.12f,0.035f);
+    stroke(clawVertices,-0.79f,0.12f,-0.91f,-0.12f,0.025f);
+    stroke(clawVertices,-0.72f,0.39f,-0.55f,0.05f,0.030f);
+    stroke(clawVertices,-0.55f,0.05f,-0.68f,-0.32f,0.022f);
+    stroke(clawVertices,-0.43f,0.31f,-0.30f,0.02f,0.024f);
+    stroke(clawVertices,0.70f,0.42f,0.88f,0.12f,0.035f);
+    stroke(clawVertices,0.88f,0.12f,0.76f,-0.19f,0.026f);
+    stroke(clawVertices,0.92f,0.35f,1.08f,0.02f,0.030f);
+    stroke(clawVertices,1.08f,0.02f,0.00f + 0.96f,-0.34f,0.022f);
+    stroke(clawVertices,0.55f,0.28f,0.67f,-0.08f,0.024f);
+
+    // Short frantic scratches and cuts.
+    stroke(clawVertices,-1.10f,-0.42f,-0.94f,-0.51f,0.014f);
+    stroke(clawVertices,-0.88f,0.55f,-0.78f,0.49f,0.012f);
+    stroke(clawVertices,0.96f,0.54f,1.08f,0.48f,0.013f);
+    stroke(clawVertices,0.83f,-0.53f,1.00f,-0.59f,0.015f);
+    stroke(clawVertices,-0.38f,-0.58f,-0.23f,-0.64f,0.012f);
+    stroke(clawVertices,0.48f,0.61f,0.60f,0.55f,0.012f);
+    auto circle = [&](std::vector<float>& out, float cx, float cy, float radius, int segments)
+    {
+        for (int i = 0; i < segments; ++i)
+        {
+            float a0 = 6.2831853f * i / segments;
+            float a1 = 6.2831853f * (i + 1) / segments;
+            triangle(out, cx, cy,
+                     cx + std::cos(a0)*radius, cy + std::sin(a0)*radius,
+                     cx + std::cos(a1)*radius, cy + std::sin(a1)*radius);
+        }
+    };
+
+    // Dirty, slightly asymmetric eyeball.
+    const float eyeY = 1.02f;
+    for (int i = 0; i < 32; ++i)
+    {
+        float x0 = -0.39f + 0.78f * i / 32.0f;
+        float x1 = -0.39f + 0.78f * (i + 1) / 32.0f;
+        float t0 = x0 / 0.39f, t1 = x1 / 0.39f;
+        float h0 = std::sqrt(std::max(0.0f, 1.0f - t0*t0));
+        float h1 = std::sqrt(std::max(0.0f, 1.0f - t1*t1));
+        float top0 = eyeY + 0.145f*h0;
+        float top1 = eyeY + 0.145f*h1;
+        float bot0 = eyeY - 0.105f*h0;
+        float bot1 = eyeY - 0.105f*h1;
+        triangle(eyeFill, x0,top0, x0,bot0, x1,bot1);
+        triangle(eyeFill, x0,top0, x1,bot1, x1,top1);
+
+        stroke(eyeInk, x0,top0, x1,top1, 0.025f);
+        stroke(eyeInk, x0,bot0, x1,bot1, 0.020f);
+    }
+
+    // Torn eyelid creases and corners.
+    stroke(eyeInk,-0.39f,eyeY,-0.49f,eyeY+0.045f,0.026f);
+    stroke(eyeInk,-0.49f,eyeY+0.045f,-0.53f,eyeY+0.015f,0.012f);
+    stroke(eyeInk,0.38f,eyeY,0.48f,eyeY-0.035f,0.028f);
+    stroke(eyeInk,0.48f,eyeY-0.035f,0.52f,eyeY+0.005f,0.012f);
+    stroke(eyeInk,-0.25f,1.19f,-0.12f,1.225f,0.012f);
+    stroke(eyeInk,0.17f,1.205f,0.29f,1.17f,0.010f);
+    stroke(eyeInk,-0.30f,0.91f,-0.18f,0.885f,0.010f);
+
+    // Bloodshot veins in the sclera.
+    stroke(eyeInk,-0.31f,1.045f,-0.22f,1.075f,0.008f);
+    stroke(eyeInk,-0.22f,1.075f,-0.17f,1.055f,0.006f);
+    stroke(eyeInk,0.28f,1.04f,0.20f,1.075f,0.008f);
+    stroke(eyeInk,0.20f,1.075f,0.16f,1.055f,0.006f);
+
+    // Iris and pupil.
+    circle(irisVertices,0.035f,1.015f,0.090f,32);
+    circle(pupilVertices,0.045f,1.015f,0.036f,24);
+
+    // Blood runs out of the lower-right eyelid, then snakes across both lines.
+    stroke(bloodVertices,0.18f,0.94f,0.20f,0.78f,0.075f);
+    stroke(bloodVertices,0.20f,0.78f,0.12f,0.60f,0.060f);
+    stroke(bloodVertices,0.12f,0.60f,0.18f,0.43f,0.050f);
+    stroke(bloodVertices,0.18f,0.43f,0.02f,0.25f,0.065f);
+    stroke(bloodVertices,0.02f,0.25f,0.10f,0.07f,0.048f);
+    stroke(bloodVertices,0.10f,0.07f,0.28f,-0.10f,0.058f);
+    stroke(bloodVertices,0.28f,-0.10f,0.19f,-0.29f,0.043f);
+    stroke(bloodVertices,0.19f,-0.29f,0.32f,-0.48f,0.052f);
+    stroke(bloodVertices,0.32f,-0.48f,0.29f,-0.70f,0.035f);
+
+    // Secondary trails branching from the main stream.
+    stroke(bloodVertices,0.14f,0.55f,-0.02f,0.43f,0.025f);
+    stroke(bloodVertices,-0.02f,0.43f,-0.10f,0.30f,0.014f);
+    stroke(bloodVertices,0.05f,0.18f,-0.12f,0.04f,0.022f);
+    stroke(bloodVertices,-0.12f,0.04f,-0.16f,-0.13f,0.012f);
+    stroke(bloodVertices,0.24f,-0.19f,0.42f,-0.31f,0.020f);
+    stroke(bloodVertices,0.42f,-0.31f,0.46f,-0.44f,0.011f);
+
+    // Irregular hanging drops and splashes.
+    circle(bloodVertices,0.29f,-0.73f,0.040f,12);
+    circle(bloodVertices,-0.16f,-0.16f,0.022f,10);
+    circle(bloodVertices,0.46f,-0.47f,0.026f,10);
+    circle(bloodVertices,0.19f,0.75f,0.035f,12);
+    triangle(bloodVertices,0.25f,-0.70f,0.33f,-0.70f,0.29f,-0.82f);
+    triangle(bloodVertices,-0.18f,-0.12f,-0.13f,-0.13f,-0.17f,-0.24f);
+
+    // Wet highlights make the blood read as a thick, uneven smear.
+    stroke(bloodHighlights,0.17f,0.82f,0.15f,0.65f,0.009f);
+    stroke(bloodHighlights,0.14f,0.39f,0.08f,0.29f,0.008f);
+    stroke(bloodHighlights,0.12f,-0.01f,0.19f,-0.09f,0.007f);
+    stroke(bloodHighlights,0.30f,-0.34f,0.31f,-0.43f,0.006f);
+
+    // Jagged claw marks surrounding and tearing through the warning.
+    stroke(clawVertices,-1.00f,0.43f,-0.79f,0.12f,0.035f);
+    stroke(clawVertices,-0.79f,0.12f,-0.91f,-0.12f,0.025f);
+    stroke(clawVertices,-0.72f,0.39f,-0.55f,0.05f,0.030f);
+    stroke(clawVertices,-0.55f,0.05f,-0.68f,-0.32f,0.022f);
+    stroke(clawVertices,-0.43f,0.31f,-0.30f,0.02f,0.024f);
+    stroke(clawVertices,0.70f,0.42f,0.88f,0.12f,0.035f);
+    stroke(clawVertices,0.88f,0.12f,0.76f,-0.19f,0.026f);
+    stroke(clawVertices,0.92f,0.35f,1.08f,0.02f,0.030f);
+    stroke(clawVertices,1.08f,0.02f,0.00f + 0.96f,-0.34f,0.022f);
+    stroke(clawVertices,0.55f,0.28f,0.67f,-0.08f,0.024f);
+
+    // Short frantic scratches and cuts.
+    stroke(clawVertices,-1.10f,-0.42f,-0.94f,-0.51f,0.014f);
+    stroke(clawVertices,-0.88f,0.55f,-0.78f,0.49f,0.012f);
+    stroke(clawVertices,0.96f,0.54f,1.08f,0.48f,0.013f);
+    stroke(clawVertices,0.83f,-0.53f,1.00f,-0.59f,0.015f);
+    stroke(clawVertices,-0.38f,-0.58f,-0.23f,-0.64f,0.012f);
+    stroke(clawVertices,0.48f,0.61f,0.60f,0.55f,0.012f);
+    // Jagged claw marks surrounding and tearing through the warning.
+    stroke(clawVertices,-1.00f,0.43f,-0.79f,0.12f,0.035f);
+    stroke(clawVertices,-0.79f,0.12f,-0.91f,-0.12f,0.025f);
+    stroke(clawVertices,-0.72f,0.39f,-0.55f,0.05f,0.030f);
+    stroke(clawVertices,-0.55f,0.05f,-0.68f,-0.32f,0.022f);
+    stroke(clawVertices,-0.43f,0.31f,-0.30f,0.02f,0.024f);
+    stroke(clawVertices,0.70f,0.42f,0.88f,0.12f,0.035f);
+    stroke(clawVertices,0.88f,0.12f,0.76f,-0.19f,0.026f);
+    stroke(clawVertices,0.92f,0.35f,1.08f,0.02f,0.030f);
+    stroke(clawVertices,1.08f,0.02f,0.00f + 0.96f,-0.34f,0.022f);
+    stroke(clawVertices,0.55f,0.28f,0.67f,-0.08f,0.024f);
+
+    // Short frantic scratches and cuts.
+    stroke(clawVertices,-1.10f,-0.42f,-0.94f,-0.51f,0.014f);
+    stroke(clawVertices,-0.88f,0.55f,-0.78f,0.49f,0.012f);
+    stroke(clawVertices,0.96f,0.54f,1.08f,0.48f,0.013f);
+    stroke(clawVertices,0.83f,-0.53f,1.00f,-0.59f,0.015f);
+    stroke(clawVertices,-0.38f,-0.58f,-0.23f,-0.64f,0.012f);
+    stroke(clawVertices,0.48f,0.61f,0.60f,0.55f,0.012f);
+    // Jagged claw marks surrounding and tearing through the warning.
+    stroke(clawVertices,-1.00f,0.43f,-0.79f,0.12f,0.035f);
+    stroke(clawVertices,-0.79f,0.12f,-0.91f,-0.12f,0.025f);
+    stroke(clawVertices,-0.72f,0.39f,-0.55f,0.05f,0.030f);
+    stroke(clawVertices,-0.55f,0.05f,-0.68f,-0.32f,0.022f);
+    stroke(clawVertices,-0.43f,0.31f,-0.30f,0.02f,0.024f);
+    stroke(clawVertices,0.70f,0.42f,0.88f,0.12f,0.035f);
+    stroke(clawVertices,0.88f,0.12f,0.76f,-0.19f,0.026f);
+    stroke(clawVertices,0.92f,0.35f,1.08f,0.02f,0.030f);
+    stroke(clawVertices,1.08f,0.02f,0.00f + 0.96f,-0.34f,0.022f);
+    stroke(clawVertices,0.55f,0.28f,0.67f,-0.08f,0.024f);
+
+    // Short frantic scratches and cuts.
+    stroke(clawVertices,-1.10f,-0.42f,-0.94f,-0.51f,0.014f);
+    stroke(clawVertices,-0.88f,0.55f,-0.78f,0.49f,0.012f);
+    stroke(clawVertices,0.96f,0.54f,1.08f,0.48f,0.013f);
+    stroke(clawVertices,0.83f,-0.53f,1.00f,-0.59f,0.015f);
+    stroke(clawVertices,-0.38f,-0.58f,-0.23f,-0.64f,0.012f);
+    stroke(clawVertices,0.48f,0.61f,0.60f,0.55f,0.012f);
+    glBindTexture(GL_TEXTURE_2D, menuGraffitiSolidTexture);
+    auto drawShape = [&](const std::vector<float>& data, float r, float g, float b, float a)
+    {
+        if (data.empty()) return;
+        glUniform4f(glGetUniformLocation(graffitiShader, "inkColor"), r,g,b,a);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.size()*sizeof(float)),
+                     data.data(), GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(data.size()/5));
+    };
+
+    drawShape(eyeInk,0.055f,0.012f,0.014f,0.98f);
+    drawShape(clawVertices,0.035f,0.006f,0.010f,0.92f);
+    drawShape(irisVertices,0.30f,0.018f,0.025f,1.0f);
+    drawShape(pupilVertices,0.008f,0.003f,0.004f,1.0f);
+    drawShape(bloodVertices,0.25f,0.008f,0.016f,0.94f);
+    drawShape(bloodHighlights,0.48f,0.045f,0.045f,0.55f);
+
+
+    glBindVertexArray(static_cast<GLuint>(oldVAO));
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(oldBuffer));
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(oldTexture));
+    glActiveTexture(static_cast<GLenum>(oldActiveTexture));
+    glBlendFuncSeparate(oldSrcRGB, oldDstRGB, oldSrcAlpha, oldDstAlpha);
+    glDepthMask(oldDepthMask);
+
+    if (!oldBlend)
+        glDisable(GL_BLEND);
+    if (!oldDepthTest)
+        glDisable(GL_DEPTH_TEST);
+    glUseProgram(static_cast<GLuint>(oldProgram));
+}
 void cleanupGraffitiRenderer()
 {
+    if (menuWarningTexture) glDeleteTextures(1, &menuWarningTexture);
+    if (menuWarningShader) glDeleteProgram(menuWarningShader);
+    if (menuWarningVAO) glDeleteVertexArrays(1, &menuWarningVAO);
+    if (menuWarningVBO) glDeleteBuffers(1, &menuWarningVBO);
+    menuWarningTexture = menuWarningShader = menuWarningVAO = menuWarningVBO = 0;
+
+    if (menuGraffitiSolidTexture)
+        glDeleteTextures(1, &menuGraffitiSolidTexture);
+    if (menuGraffitiAtlasTexture)
+        glDeleteTextures(1, &menuGraffitiAtlasTexture);
+    menuGraffitiSolidTexture = 0;
+    menuGraffitiAtlasTexture = 0;
     if (graffitiAtlasTexture)
         glDeleteTextures(1, &graffitiAtlasTexture);
 
@@ -4225,10 +5119,14 @@ void cleanupGraffitiRenderer()
 }
 void cleanupHudFontRenderer()
 {
-    if (hudFontTexture) glDeleteTextures(1, &hudFontTexture);
-    if (hudFontVAO) glDeleteVertexArrays(1, &hudFontVAO);
-    if (hudFontVBO) glDeleteBuffers(1, &hudFontVBO);
-    if (hudFontShader) glDeleteProgram(hudFontShader);
+    if (hudFontTexture)
+        glDeleteTextures(1, &hudFontTexture);
+    if (hudFontVAO)
+        glDeleteVertexArrays(1, &hudFontVAO);
+    if (hudFontVBO)
+        glDeleteBuffers(1, &hudFontVBO);
+    if (hudFontShader)
+        glDeleteProgram(hudFontShader);
     hudFontTexture = hudFontVAO = hudFontVBO = hudFontShader = 0;
 }
 
@@ -4256,7 +5154,7 @@ void drawHudTextAt(
     const float centerPixelsY = (1.0f - centerY) * static_cast<float>(HEIGHT) * 0.5f;
     const float topPixels = centerPixelsY - targetHeightPixels * 0.5f;
     const float baselinePixels = topPixels + (hudFontAscent * scale) +
-        std::max(0.0f, (targetHeightPixels - hudFontLineHeight * scale) * 0.5f);
+                                 std::max(0.0f, (targetHeightPixels - hudFontLineHeight * scale) * 0.5f);
 
     GLint previousProgram = 0;
     GLint previousTexture = 0;
@@ -4284,7 +5182,7 @@ void drawHudTextAt(
         const float leftPixels = cursorPixels - 2.0f * scale;
         const float rightPixels = leftPixels + quadWidth;
         const float glyphTop = baselinePixels - hudFontAscent * scale -
-            std::max(0.0f, (targetHeightPixels - hudFontLineHeight * scale) * 0.5f);
+                               std::max(0.0f, (targetHeightPixels - hudFontLineHeight * scale) * 0.5f);
         const float glyphBottom = glyphTop + hudFontLineHeight * scale;
 
         const float left = -1.0f + 2.0f * leftPixels / static_cast<float>(WIDTH);
@@ -4297,8 +5195,7 @@ void drawHudTextAt(
             right, top, glyph.u1, glyph.v0,
             left, bottom, glyph.u0, glyph.v1,
             right, top, glyph.u1, glyph.v0,
-            left, top, glyph.u0, glyph.v0
-        };
+            left, top, glyph.u0, glyph.v0};
         glBindBuffer(GL_ARRAY_BUFFER, hudFontVBO);
         glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
         glDrawArrays(GL_TRIANGLES, 0, 6);
@@ -4309,7 +5206,8 @@ void drawHudTextAt(
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
     glUseProgram(static_cast<GLuint>(previousProgram));
     glActiveTexture(static_cast<GLenum>(previousActiveTexture));
-    if (!blendWasEnabled) glDisable(GL_BLEND);
+    if (!blendWasEnabled)
+        glDisable(GL_BLEND);
 }
 
 void drawHudTextCentered(
@@ -4461,7 +5359,7 @@ void renderMainMenu()
     const float glitchOffset = 4.0f / static_cast<float>(WIDTH);
 
     const float glitchOffsetY = 1.0f / static_cast<float>(HEIGHT);
-    const float boldNudgeX    = 1.1f / static_cast<float>(WIDTH);
+    const float boldNudgeX = 1.1f / static_cast<float>(WIDTH);
 
     drawHudTextAt(
         "BACKROOMS", -0.55f - glitchOffset, 0.66f - glitchOffsetY, 0.0315f,
@@ -4686,55 +5584,60 @@ void renderPlayerHud()
         glGetUniformLocation(hudShader, "screenEffectEnabled"),
         0);
 
-    const float barLeft = -0.95f;
-    const float barRight = -0.57f;
-    const float barHeight = 0.045f;
+    // HEALTH: lower-left; red at 50 HP or below, or briefly after taking damage.
+    const bool healthIsCritical = playerHealth <= 50.0f;
+    const bool healthIsFlashing = damageFlashTimer > 0.0f;
+    const glm::vec4 healthTextColor =
+        (healthIsCritical || healthIsFlashing)
+            ? glm::vec4(1.0f, 0.12f, 0.12f, 1.0f)
+            : glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);
 
-    // Health bar: green, yellow, then red as health gets low.
-    const float healthRatio = glm::clamp(
-        playerHealth / MAX_PLAYER_HEALTH, 0.0f, 1.0f);
+    const std::string healthText =
+        "+" + std::to_string(static_cast<int>(std::ceil(playerHealth)));
 
-    glm::vec3 healthColor(0.12f, 0.82f, 0.25f);
-    if (healthRatio <= 0.25f)
-        healthColor = glm::vec3(0.90f, 0.12f, 0.10f);
-    else if (healthRatio <= 0.50f)
-        healthColor = glm::vec3(0.95f, 0.62f, 0.10f);
+    drawHudTextAt(
+        healthText,
+        -0.83f,
+        -0.87f,
+        0.014f,
+        healthTextColor);
 
-    drawHudRectangle(
-        barLeft, 0.875f, barRight, 0.875f + barHeight,
-        glm::vec4(0.055f, 0.055f, 0.055f, 1.0f));
-    drawHudRectangle(
-        barLeft, 0.875f,
-        barLeft + (barRight - barLeft) * healthRatio,
-        0.875f + barHeight,
-        glm::vec4(healthColor, 1.0f));
-
-    // Stamina bar.
+    // STAMINA: thin white line at the lower-middle of the screen.
     const float staminaRatio = glm::clamp(
         playerStamina / MAX_PLAYER_STAMINA, 0.0f, 1.0f);
 
-    drawHudRectangle(
-        barLeft, 0.805f, barRight, 0.805f + barHeight,
-        glm::vec4(0.055f, 0.055f, 0.055f, 1.0f));
-    drawHudRectangle(
-        barLeft, 0.805f,
-        barLeft + (barRight - barLeft) * staminaRatio,
-        0.805f + barHeight,
-        glm::vec4(0.12f, 0.62f, 0.95f, 1.0f));
-
-    // Flashlight charge bar.
-    const float batteryRatio = glm::clamp(
-        flashlightBattery / MAX_FLASHLIGHT_BATTERY, 0.0f, 1.0f);
+    const float staminaLineLeft = -0.22f;
+    const float staminaLineRight = 0.22f;
+    const float staminaLineBottom = -0.925f;
+    const float staminaLineTop = -0.915f;
 
     drawHudRectangle(
-        barLeft, 0.735f, barRight, 0.735f + barHeight,
-        glm::vec4(0.055f, 0.055f, 0.055f, 1.0f));
-    drawHudRectangle(
-        barLeft, 0.735f,
-        barLeft + (barRight - barLeft) * batteryRatio,
-        0.735f + barHeight,
-        glm::vec4(0.12f, 0.78f, 0.90f, 1.0f));
+        staminaLineLeft,
+        staminaLineBottom,
+        staminaLineRight,
+        staminaLineTop,
+        glm::vec4(0.12f, 0.12f, 0.12f, 0.75f));
 
+    drawHudRectangle(
+        staminaLineLeft,
+        staminaLineBottom,
+        staminaLineLeft +
+            (staminaLineRight - staminaLineLeft) * staminaRatio,
+        staminaLineTop,
+        glm::vec4(1.0f, 1.0f, 1.0f, 0.95f));
+
+    // Flashlight PNG icon and remaining battery percentage.
+    drawFlashlightIcon();
+
+    const int batteryPercent = static_cast<int>(
+        std::ceil(glm::clamp(flashlightBattery, 0.0f, 100.0f)));
+
+    drawHudTextAt(
+        std::to_string(batteryPercent) + "%",
+        0.875f,
+        -0.905f,
+        0.0095f,
+        glm::vec4(1.0f, 1.0f, 1.0f, 1.0f));
     // Current escape objective.
     const std::string objectiveText = keycardCollected
                                           ? "ESCAPE THE BACKROOMS"
@@ -4871,34 +5774,34 @@ void renderMenuCorridor(unsigned int shader, float time)
     glUniform1i(glGetUniformLocation(shader, "flashlightEnabled"), 0);
 
     drawCube(shader, glm::vec3(0.0f, -0.12f, -15.0f),
-        glm::vec3(10.0f, 0.24f, 42.0f), glm::vec3(1.0f),
-        carpetTexture, glm::vec2(2.0f, 18.0f));
+             glm::vec3(10.0f, 0.24f, 42.0f), glm::vec3(1.0f),
+             carpetTexture, glm::vec2(2.0f, 18.0f));
 
     drawCube(shader, glm::vec3(0.0f, 3.45f, -15.0f),
-        glm::vec3(10.0f, 0.24f, 42.0f), glm::vec3(1.0f),
-        ceilingTexture, glm::vec2(2.0f, 18.0f));
+             glm::vec3(10.0f, 0.24f, 42.0f), glm::vec3(1.0f),
+             ceilingTexture, glm::vec2(2.0f, 18.0f));
 
     drawCube(shader, glm::vec3(-5.0f, 1.65f, -15.0f),
-        glm::vec3(0.22f, 3.3f, 42.0f), glm::vec3(1.0f),
-        wallpaperTexture, glm::vec2(1.0f, 12.0f));
+             glm::vec3(0.22f, 3.3f, 42.0f), glm::vec3(1.0f),
+             wallpaperTexture, glm::vec2(1.0f, 12.0f));
 
     drawCube(shader, glm::vec3(5.0f, 1.65f, -15.0f),
-        glm::vec3(0.22f, 3.3f, 42.0f), glm::vec3(1.0f),
-        wallpaperTexture, glm::vec2(1.0f, 12.0f));
+             glm::vec3(0.22f, 3.3f, 42.0f), glm::vec3(1.0f),
+             wallpaperTexture, glm::vec2(1.0f, 12.0f));
 
     drawCube(shader, glm::vec3(0.0f, 1.65f, -36.0f),
-        glm::vec3(10.0f, 3.3f, 0.25f), glm::vec3(1.0f),
-        wallpaperTexture, glm::vec2(3.0f, 1.0f));
+             glm::vec3(10.0f, 3.3f, 0.25f), glm::vec3(1.0f),
+             wallpaperTexture, glm::vec2(3.0f, 1.0f));
 
     for (int i = 0; i < 7; ++i)
     {
         const float z = 2.0f - static_cast<float>(i) * 5.5f;
         const float flicker = 0.84f + 0.16f *
-            std::sin(time * 8.0f + static_cast<float>(i) * 1.7f);
+                                          std::sin(time * 8.0f + static_cast<float>(i) * 1.7f);
 
         drawCube(shader, glm::vec3(0.0f, 3.28f, z),
-            glm::vec3(1.65f, 0.055f, 0.48f), glm::vec3(flicker),
-            lightTexture, glm::vec2(1.0f), true);
+                 glm::vec3(1.65f, 0.055f, 0.48f), glm::vec3(flicker),
+                 lightTexture, glm::vec2(1.0f), true);
     }
 }
 
@@ -4919,7 +5822,7 @@ int main()
             GLFW_OPENGL_PROFILE,
             GLFW_OPENGL_CORE_PROFILE);
 
-        GLFWmonitor* primaryMonitor = glfwGetPrimaryMonitor();
+        GLFWmonitor *primaryMonitor = glfwGetPrimaryMonitor();
         if (!primaryMonitor)
         {
             glfwTerminate();
@@ -4927,7 +5830,7 @@ int main()
                 "Failed to find primary monitor.");
         }
 
-        const GLFWvidmode* videoMode =
+        const GLFWvidmode *videoMode =
             glfwGetVideoMode(primaryMonitor);
 
         if (!videoMode)
@@ -4995,9 +5898,11 @@ int main()
         // Existing HUD resources.
         hudShader = createHudShader();
         setupHudGeometry();
+        setupFlashlightIconRenderer();
         setupHudFontRenderer();
         setupGraffitiRenderer();
-
+        setupMenuGraffitiFont();
+        setupMenuWarningTexture();
         // Stage 3.6 post-processing resources.
         postProcessShader = createPostProcessShader();
         setupPostProcessGeometry();
@@ -5029,7 +5934,7 @@ int main()
         const std::string furnitureDirectory =
             std::string(BACKROOMS_ASSET_DIR) + "/models/office/";
 
-                // SLENDER MAN - RIGGED ANIMATED ENTITY
+        // SLENDER MAN - RIGGED ANIMATED ENTITY
         const std::string entityModelPath =
             std::string(BACKROOMS_ASSET_DIR) +
             "/models/SlenderMan_BACKROOMS_RIGGED.glb";
@@ -5089,7 +5994,7 @@ int main()
                 entityAnimatedModel.unload();
             }
         }
-const bool deskLoaded = officeDesk.load(
+        const bool deskLoaded = officeDesk.load(
             furnitureDirectory + "office-executive-desk-kit.glb",
             {"LR_*"});
 
@@ -5157,10 +6062,8 @@ const bool deskLoaded = officeDesk.load(
             1.6f,
             spawn.second);
 
-
-        
         configureGraffitiWall(maze, cameraPosition);
-if (backroomsEntity.initialize(maze, cameraPosition))
+        if (backroomsEntity.initialize(maze, cameraPosition))
         {
             std::cout << "[ENTITY] A presence is somewhere in Level 0.\n";
         }
@@ -5177,6 +6080,12 @@ if (backroomsEntity.initialize(maze, cameraPosition))
             officeCabinet,
             officeChair,
             officeFurniture);
+        // Slenderman uses the same rotated furniture bounds as the player.
+        backroomsEntity.setFurnitureCollisionCheck(
+            [](float x, float z)
+            {
+                return canPlayerOccupyFurnitureSpace(x, z, 0.45f);
+            });
 
         std::cout
             << "Procedural maze generated: "
@@ -5493,7 +6402,7 @@ if (backroomsEntity.initialize(maze, cameraPosition))
             const glm::vec3 renderCameraPosition =
                 menuSceneActive
                     ? glm::vec3(0.0f, 1.6f,
-                        5.5f + 0.08f * std::sin(currentFrame * 0.22f))
+                                5.5f + 0.08f * std::sin(currentFrame * 0.22f))
                     : cameraPosition;
 
             const glm::vec3 renderCameraTarget =
@@ -5586,156 +6495,157 @@ if (backroomsEntity.initialize(maze, cameraPosition))
             if (menuSceneActive)
             {
                 renderMenuCorridor(shader, currentFrame);
+                drawMenuWarningTexture(view, projection);
             }
             else
             {
-            glUseProgram(entityShader);
+                glUseProgram(entityShader);
 
-            glUniformMatrix4fv(
-                glGetUniformLocation(entityShader, "view"),
-                1, GL_FALSE, glm::value_ptr(view));
+                glUniformMatrix4fv(
+                    glGetUniformLocation(entityShader, "view"),
+                    1, GL_FALSE, glm::value_ptr(view));
 
-            glUniformMatrix4fv(
-                glGetUniformLocation(entityShader, "projection"),
-                1, GL_FALSE, glm::value_ptr(projection));
+                glUniformMatrix4fv(
+                    glGetUniformLocation(entityShader, "projection"),
+                    1, GL_FALSE, glm::value_ptr(projection));
 
-            glUniform3f(
-                glGetUniformLocation(entityShader, "lightPos"),
-                0.0f, 3.8f, -5.0f);
-
-            glUniform3fv(
-                glGetUniformLocation(entityShader, "viewPos"),
-                1, glm::value_ptr(cameraPosition));
-
-            glUniform1f(
-                glGetUniformLocation(entityShader, "roomLightIntensity"),
-                fluorescentIntensity);
-
-            glUniform1f(
-                glGetUniformLocation(entityShader, "fluorescentTime"),
-                currentFrame);
-
-            glUniform3f(
-                glGetUniformLocation(entityShader, "fogColor"),
-                0.16f, 0.145f, 0.105f);
-
-            glUniform1f(
-                glGetUniformLocation(entityShader, "fogStart"), 7.0f);
-
-            glUniform1f(
-                glGetUniformLocation(entityShader, "fogEnd"), 28.0f);
-
-            glUniform1i(
-                glGetUniformLocation(entityShader, "fogEnabled"), 1);
-
-            glUniform3fv(
-                glGetUniformLocation(entityShader, "flashlightDirection"),
-                1, glm::value_ptr(cameraFront));
-
-            glUniform1i(
-                glGetUniformLocation(entityShader, "flashlightEnabled"),
-                flashlightEnabled ? 1 : 0);
-
-            glUniform1i(
-                glGetUniformLocation(entityShader, "ceilingLightCount"),
-                static_cast<int>(ceilingLightPositions.size()));
-
-            for (int i = 0;
-                 i < static_cast<int>(ceilingLightPositions.size()); ++i)
-            {
-                const std::string lightName =
-                    "ceilingLightPositions[" + std::to_string(i) + "]";
+                glUniform3f(
+                    glGetUniformLocation(entityShader, "lightPos"),
+                    0.0f, 3.8f, -5.0f);
 
                 glUniform3fv(
-                    glGetUniformLocation(entityShader, lightName.c_str()),
-                    1, glm::value_ptr(ceilingLightPositions[i]));
-            }
+                    glGetUniformLocation(entityShader, "viewPos"),
+                    1, glm::value_ptr(cameraPosition));
 
-            glUseProgram(shader);
-            renderRoom(shader, frustumPlanes);
-            drawWallGraffiti(view, projection);
+                glUniform1f(
+                    glGetUniformLocation(entityShader, "roomLightIntensity"),
+                    fluorescentIntensity);
 
-            // STAGE 8.5 - RENDER OFFICE FURNITURE
-            for (const FurniturePlacement &furniture : officeFurniture)
-            {
-                if (furniture.model != nullptr)
+                glUniform1f(
+                    glGetUniformLocation(entityShader, "fluorescentTime"),
+                    currentFrame);
+
+                glUniform3f(
+                    glGetUniformLocation(entityShader, "fogColor"),
+                    0.16f, 0.145f, 0.105f);
+
+                glUniform1f(
+                    glGetUniformLocation(entityShader, "fogStart"), 7.0f);
+
+                glUniform1f(
+                    glGetUniformLocation(entityShader, "fogEnd"), 28.0f);
+
+                glUniform1i(
+                    glGetUniformLocation(entityShader, "fogEnabled"), 1);
+
+                glUniform3fv(
+                    glGetUniformLocation(entityShader, "flashlightDirection"),
+                    1, glm::value_ptr(cameraFront));
+
+                glUniform1i(
+                    glGetUniformLocation(entityShader, "flashlightEnabled"),
+                    flashlightEnabled ? 1 : 0);
+
+                glUniform1i(
+                    glGetUniformLocation(entityShader, "ceilingLightCount"),
+                    static_cast<int>(ceilingLightPositions.size()));
+
+                for (int i = 0;
+                     i < static_cast<int>(ceilingLightPositions.size()); ++i)
                 {
-                    furniture.model->draw(
-                        shader,
-                        furniture.position,
-                        furniture.scale,
-                        furniture.rotationY);
+                    const std::string lightName =
+                        "ceilingLightPositions[" + std::to_string(i) + "]";
+
+                    glUniform3fv(
+                        glGetUniformLocation(entityShader, lightName.c_str()),
+                        1, glm::value_ptr(ceilingLightPositions[i]));
                 }
-            }
 
-            // STAGE 8.11 - REALISTIC IMPORTED PAPER STACKS
-            for (const FurniturePlacement &furniture : officeFurniture)
-            {
-                if (furniture.model != &officeDesk)
-                    continue;
+                glUseProgram(shader);
+                renderRoom(shader, frustumPlanes);
+                drawWallGraffiti(view, projection);
 
-                const float radians =
-                    glm::radians(furniture.rotationY);
-
-                const float cosine = std::cos(radians);
-                const float sine = std::sin(radians);
-
-                const glm::vec3 paperMin =
-                    officePaperStack.getBoundsMin();
-
-                const glm::vec3 paperMax =
-                    officePaperStack.getBoundsMax();
-
-                const glm::vec3 paperDimensions =
-                    paperMax - paperMin;
-
-                const float paperScaleFactor =
-                    0.45f / std::max(
-                                paperDimensions.x,
-                                paperDimensions.z);
-
-                const glm::vec3 paperScale(
-                    paperScaleFactor,
-                    paperScaleFactor,
-                    paperScaleFactor);
-
-                // Use the actual desk model's top height.
-                const float deskTopY =
-                    officeDesk.getBoundsMax().y;
-
-                const float paperBaseY =
-                    deskTopY - paperMin.y * paperScaleFactor + 0.025f;
-
-                // Place two stacks near the center of the desktop.
-                for (int stack = 0; stack < 2; ++stack)
+                // STAGE 8.5 - RENDER OFFICE FURNITURE
+                for (const FurniturePlacement &furniture : officeFurniture)
                 {
-                    const float localX =
-                        (stack == 0) ? -0.10f : 0.10f;
-
-                    const float localZ = 0.45f;
-
-                    const float paperX =
-                        furniture.position.x +
-                        localX * cosine +
-                        localZ * sine;
-
-                    const float paperZ =
-                        furniture.position.z -
-                        localX * sine +
-                        localZ * cosine;
-
-                    officePaperStack.draw(
-                        shader,
-                        glm::vec3(paperX, paperBaseY, paperZ),
-                        paperScale,
-                        furniture.rotationY);
+                    if (furniture.model != nullptr)
+                    {
+                        furniture.model->draw(
+                            shader,
+                            furniture.position,
+                            furniture.scale,
+                            furniture.rotationY);
+                    }
                 }
-            }
 
-            renderSurvivalPickups(shader);
-            renderEscapeObjectives(shader);
-            renderBackroomsEntity(entityShader);
-            renderHorrorSilhouette(shader);
+                // STAGE 8.11 - REALISTIC IMPORTED PAPER STACKS
+                for (const FurniturePlacement &furniture : officeFurniture)
+                {
+                    if (furniture.model != &officeDesk)
+                        continue;
+
+                    const float radians =
+                        glm::radians(furniture.rotationY);
+
+                    const float cosine = std::cos(radians);
+                    const float sine = std::sin(radians);
+
+                    const glm::vec3 paperMin =
+                        officePaperStack.getBoundsMin();
+
+                    const glm::vec3 paperMax =
+                        officePaperStack.getBoundsMax();
+
+                    const glm::vec3 paperDimensions =
+                        paperMax - paperMin;
+
+                    const float paperScaleFactor =
+                        0.45f / std::max(
+                                    paperDimensions.x,
+                                    paperDimensions.z);
+
+                    const glm::vec3 paperScale(
+                        paperScaleFactor,
+                        paperScaleFactor,
+                        paperScaleFactor);
+
+                    // Use the actual desk model's top height.
+                    const float deskTopY =
+                        officeDesk.getBoundsMax().y;
+
+                    const float paperBaseY =
+                        deskTopY - paperMin.y * paperScaleFactor + 0.025f;
+
+                    // Place two stacks near the center of the desktop.
+                    for (int stack = 0; stack < 2; ++stack)
+                    {
+                        const float localX =
+                            (stack == 0) ? -0.10f : 0.10f;
+
+                        const float localZ = 0.45f;
+
+                        const float paperX =
+                            furniture.position.x +
+                            localX * cosine +
+                            localZ * sine;
+
+                        const float paperZ =
+                            furniture.position.z -
+                            localX * sine +
+                            localZ * cosine;
+
+                        officePaperStack.draw(
+                            shader,
+                            glm::vec3(paperX, paperBaseY, paperZ),
+                            paperScale,
+                            furniture.rotationY);
+                    }
+                }
+
+                renderSurvivalPickups(shader);
+                renderEscapeObjectives(shader);
+                renderBackroomsEntity(entityShader);
+                renderHorrorSilhouette(shader);
             }
 
             // ========================================================
@@ -5838,6 +6748,7 @@ if (backroomsEntity.initialize(maze, cameraPosition))
 
         glDeleteProgram(entityShader);
         glDeleteProgram(shader);
+        cleanupFlashlightIconRenderer();
         cleanupGraffitiRenderer();
         cleanupHudFontRenderer();
         glDeleteProgram(hudShader);
@@ -5887,6 +6798,7 @@ if (backroomsEntity.initialize(maze, cameraPosition))
         if (window)
         {
             glfwMakeContextCurrent(window);
+            cleanupFlashlightIconRenderer();
             cleanupGraffitiRenderer();
             cleanupHudFontRenderer();
             glfwDestroyWindow(window);
@@ -5897,19 +6809,3 @@ if (backroomsEntity.initialize(maze, cameraPosition))
         return -1;
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

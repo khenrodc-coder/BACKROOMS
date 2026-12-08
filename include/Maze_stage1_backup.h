@@ -22,8 +22,7 @@ public:
 
     std::pair<float, float> cellToWorld(
         int row,
-        int col
-    ) const;
+        int col) const;
 
     int worldToRow(float z) const;
     int worldToCol(float x) const;
@@ -31,9 +30,8 @@ public:
     int getWidth() const;
     int getHeight() const;
 
-    const std::vector<std::vector<int>>& getGrid() const;
+    const std::vector<std::vector<int>> &getGrid() const;
 
 private:
     std::vector<std::vector<int>> grid;
-
 };

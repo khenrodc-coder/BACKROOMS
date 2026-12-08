@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <random>
 #include <utility>
 #include <vector>
@@ -25,6 +26,7 @@ public:
     const glm::vec3 &getForward() const;
     bool isActive() const;
     bool isChasing() const;
+    void setFurnitureCollisionCheck(std::function<bool(float, float)> check);
 
 private:
     enum class State
@@ -56,6 +58,7 @@ private:
     bool active = false;
 
     std::mt19937 randomGenerator;
+    std::function<bool(float, float)> furnitureCollisionCheck;
 
     std::vector<std::pair<int, int>> path;
     std::size_t pathIndex = 0;
@@ -63,6 +66,8 @@ private:
     float pathRefreshTimer = 0.0f;
     float patrolPauseTimer = 0.0f;
     float attackCooldown = 0.0f;
+
+    bool canOccupy(const Maze &maze, float x, float z) const;
 
     bool hasLineOfSight(
         const Maze &maze,
