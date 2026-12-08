@@ -60,12 +60,12 @@ void Maze::generate(unsigned int seed)
     // 1. Create large open office areas.
     // --------------------------------------------------------
 
-    const int roomCount = 9;
+    const int roomCount = 12;
 
     for (int i = 0; i < roomCount; ++i)
     {
-        int roomHeight = randomInt(6, 10);
-        int roomWidth = randomInt(6, 10);
+        int roomHeight = randomInt(8, 12);
+        int roomWidth = randomInt(8, 12);
 
         int row = randomInt(
             1,

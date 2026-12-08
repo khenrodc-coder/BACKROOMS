@@ -18,8 +18,8 @@ struct MazeObstacle
 class Maze
 {
 public:
-    static constexpr int WIDTH = 40;
-    static constexpr int HEIGHT = 40;
+    static constexpr int WIDTH = 60;
+    static constexpr int HEIGHT = 60;
 
     static constexpr float CELL_SIZE = 2.5f;
     static constexpr float WALL_HEIGHT = 4.0f;

@@ -8,16 +8,17 @@
 
 namespace
 {
-    constexpr float DETECTION_DISTANCE = 12.0f;
-    constexpr float LOSE_DISTANCE = 19.0f;
+    constexpr float DETECTION_DISTANCE = 24.0f;
+    constexpr float LOSE_DISTANCE = 30.0f;
     constexpr float ATTACK_DISTANCE = 1.45f;
 
-    constexpr float STALK_CHASE_DISTANCE = 7.5f;
+    constexpr float STALK_CHASE_DISTANCE = 24.0f;
 
     constexpr float PATROL_SPEED = 1.65f;
     constexpr float INVESTIGATE_SPEED = 2.35f;
     constexpr float STALK_SPEED = 1.35f;
-    constexpr float CHASE_SPEED = 3.25f;
+    constexpr float WALKING_CHASE_SPEED = 2.5f;
+    constexpr float SPRINTING_CHASE_SPEED = 6.5f;
 
     constexpr float ATTACK_INTERVAL = 1.35f;
 
@@ -131,7 +132,7 @@ bool BackroomsEntity::initialize(
 
             const auto candidatePosition = maze.cellToWorld(row, col);
 
-            if (!maze.canOccupy(
+            if (!canOccupy(maze, 
                     candidatePosition.first,
                     candidatePosition.second))
             {
@@ -157,7 +158,7 @@ bool BackroomsEntity::initialize(
 
                 const auto candidatePosition = maze.cellToWorld(row, col);
 
-                if (maze.canOccupy(
+                if (canOccupy(maze, 
                         candidatePosition.first,
                         candidatePosition.second))
                 {
@@ -188,11 +189,47 @@ bool BackroomsEntity::initialize(
 // STAGE 5.1 - WALL-AWARE ENEMY VISION
 // ============================================================
 
+void BackroomsEntity::setFurnitureCollisionCheck(
+    std::function<bool(float, float)> check)
+{
+    furnitureCollisionCheck = std::move(check);
+}
+
+bool BackroomsEntity::canOccupy(
+    const Maze &maze, float x, float z) const
+{
+    if (!maze.canOccupy(x, z))
+        return false;
+
+    return !furnitureCollisionCheck ||
+           furnitureCollisionCheck(x, z);
+}
 bool BackroomsEntity::hasLineOfSight(
     const Maze &maze,
     const glm::vec3 &targetPosition) const
 {
-    int startRow = maze.worldToRow(position.z);
+        // 150-degree forward vision cone (disabled while actively chasing).
+    if (state != State::Chase)
+    {
+        const float toTargetX = targetPosition.x - position.x;
+        const float toTargetZ = targetPosition.z - position.z;
+        const float targetLength = std::sqrt(
+            toTargetX * toTargetX + toTargetZ * toTargetZ);
+
+        const float forwardLength = std::sqrt(
+            forward.x * forward.x + forward.z * forward.z);
+
+        if (targetLength > 0.001f && forwardLength > 0.001f)
+        {
+            const float dot =
+                (forward.x * toTargetX + forward.z * toTargetZ) /
+                (forwardLength * targetLength);
+
+            if (dot < 0.258819f)
+                return false;
+        }
+    }
+int startRow = maze.worldToRow(position.z);
     int startCol = maze.worldToCol(position.x);
 
     int targetRow = maze.worldToRow(targetPosition.z);
@@ -224,7 +261,9 @@ bool BackroomsEntity::hasLineOfSight(
         const float sampleX = rayStartX + rayX * t;
         const float sampleZ = rayStartZ + rayZ * t;
 
-        if (maze.isObstacleAt(sampleX, sampleZ))
+        if (maze.isObstacleAt(sampleX, sampleZ) ||
+            (furnitureCollisionCheck &&
+             !furnitureCollisionCheck(sampleX, sampleZ)))
             return false;
     }
 
@@ -292,8 +331,8 @@ bool BackroomsEntity::findPath(
         maze.cellToWorld(targetRow, targetCol);
 
     // Both endpoints must be physically accessible.
-    if (!maze.canOccupy(startPosition.first, startPosition.second) ||
-        !maze.canOccupy(targetPosition.first, targetPosition.second))
+    if (!canOccupy(maze, startPosition.first, startPosition.second) ||
+        !canOccupy(maze, targetPosition.first, targetPosition.second))
     {
         return false;
     }
@@ -333,7 +372,7 @@ bool BackroomsEntity::findPath(
             const auto nextPosition =
                 maze.cellToWorld(nextRow, nextCol);
 
-            if (!maze.canOccupy(nextPosition.first, nextPosition.second))
+            if (!canOccupy(maze, nextPosition.first, nextPosition.second))
                 continue;
 
             if (parent[nextRow][nextCol].first != -1)
@@ -967,24 +1006,24 @@ bool BackroomsEntity::update(
         direction.x, 0.0f, direction.y));
 
     const float speed =
-        state == State::Chase
-            ? CHASE_SPEED
-            : (state == State::Stalk
-                   ? STALK_SPEED
-                   : ((state == State::Investigate ||
-                       state == State::Search)
-                          ? INVESTIGATE_SPEED
-                          : PATROL_SPEED));
+    state == State::Chase
+        ? SPRINTING_CHASE_SPEED
+        : (state == State::Stalk
+               ? STALK_SPEED
+               : ((state == State::Investigate ||
+                   state == State::Search)
+                      ? INVESTIGATE_SPEED
+                      : PATROL_SPEED));
 
     const float step = std::min(remaining, speed * deltaTime);
 
     const float nextX = position.x + direction.x * step;
     const float nextZ = position.z + direction.y * step;
 
-    if (maze.canOccupy(nextX, position.z))
+    if (canOccupy(maze, nextX, position.z))
         position.x = nextX;
 
-    if (maze.canOccupy(position.x, nextZ))
+    if (canOccupy(maze, position.x, nextZ))
         position.z = nextZ;
 
     return false;
