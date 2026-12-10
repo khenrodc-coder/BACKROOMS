@@ -223,6 +223,12 @@ glm::vec3 graffitiWallPosition(0.0f);
 glm::vec3 graffitiWallNormal(0.0f, 0.0f, 1.0f);
 glm::vec3 graffitiWallRight(1.0f, 0.0f, 0.0f);
 bool graffitiWallConfigured = false;
+unsigned int pngWallDecalShader = 0;
+unsigned int pngWallDecalTexture = 0;
+unsigned int pngWallDecalVAO = 0;
+unsigned int pngWallDecalVBO = 0;
+int pngWallDecalWidth = 0;
+int pngWallDecalHeight = 0;
 // STAGE 3.6 - FRAMEBUFFER POST-PROCESSING RESOURCES
 // ============================================================
 
@@ -1909,9 +1915,46 @@ bool isSphereVisible(
 // BACKROOMS ENVIRONMENT
 // ============================================================
 
+float calculateCeilingLightFlicker(glm::vec3 position, float time)
+{
+    const float lightPhase =
+        position.x * 1.73f + position.z * 2.41f;
+
+    const float lampSeed = std::floor(lightPhase * 17.0f);
+
+    const float seedSpeed = lampSeed * 0.137f;
+    const float seedPeriod = lampSeed * 0.071f;
+
+    const float eventPeriod =
+        7.0f + (seedPeriod - std::floor(seedPeriod)) * 3.0f;
+
+    const float eventValue =
+        time * (1.0f + (seedSpeed - std::floor(seedSpeed)) * 0.35f)
+        + lampSeed * 2.71f;
+
+    const float eventCycle =
+        eventValue - eventPeriod * std::floor(eventValue / eventPeriod);
+
+    float flicker = 1.0f;
+
+    if (eventCycle < 0.045f)
+        flicker = 0.025f;
+    else if (eventCycle < 0.085f)
+        flicker = 0.30f;
+    else if (eventCycle < 0.12f)
+        flicker = 0.82f;
+    else if (eventCycle < 0.15f)
+        flicker = 0.12f;
+
+    flicker *= 1.0f + std::sin(time * 21.0f + lightPhase) * 0.025f;
+
+    return flicker;
+}
+
 void renderRoom(
     unsigned int shader,
-    const glm::vec4 frustumPlanes[6])
+    const glm::vec4 frustumPlanes[6],
+    float fluorescentTime)
 {
     constexpr float RENDER_DISTANCE = 35.0f;
     constexpr float RENDER_DISTANCE_SQUARED =
@@ -1987,11 +2030,15 @@ void renderRoom(
                 // Fluorescent ceiling panels.
                 if (row % 6 == 1 && col % 6 == 1)
                 {
+                    const float panelFlicker = calculateCeilingLightFlicker(
+                        glm::vec3(x, 3.91f, z),
+                        fluorescentTime);
+
                     drawCube(
                         shader,
                         {x, 3.91f, z},
                         {1.3f, 0.04f, 1.3f},
-                        {1.0f, 1.0f, 1.0f},
+                        glm::vec3(panelFlicker),
                         lightTexture,
                         {1.0f, 1.0f},
                         true);
@@ -3421,8 +3468,7 @@ void setupFlashlightIconRenderer()
 
         0.755f, -0.930f, 0.0f, 1.0f,
         0.805f, -0.880f, 1.0f, 0.0f,
-        0.755f, -0.880f, 0.0f, 0.0f
-    };
+        0.755f, -0.880f, 0.0f, 0.0f};
 
     glGenVertexArrays(1, &flashlightIconVAO);
     glGenBuffers(1, &flashlightIconVBO);
@@ -3458,8 +3504,8 @@ void drawFlashlightIcon()
     glUseProgram(flashlightIconShader);
 
     const glm::vec3 tint = flashlightEnabled
-        ? glm::vec3(1.0f, 1.0f, 1.0f)
-        : glm::vec3(0.42f, 0.42f, 0.42f);
+                               ? glm::vec3(1.0f, 1.0f, 1.0f)
+                               : glm::vec3(0.42f, 0.42f, 0.42f);
 
     glUniform3fv(
         glGetUniformLocation(flashlightIconShader, "iconTint"),
@@ -4178,14 +4224,15 @@ void setupMenuGraffitiFont()
 
             if (character != L' ')
                 TextOutW(dc, x + 5,
-                    y + std::max(0L, (static_cast<LONG>(cellHeight) - metrics.tmHeight) / 2),
-                    &character, 1);
+                         y + std::max(0L, (static_cast<LONG>(cellHeight) - metrics.tmHeight) / 2),
+                         &character, 1);
 
             GraffitiGlyph &glyph = menuGraffitiGlyphs[index];
             glyph.u0 = static_cast<float>(x) / atlasWidth;
             glyph.v0 = static_cast<float>(y) / atlasHeight;
             glyph.u1 = static_cast<float>(
-                x + std::min(cellWidth, static_cast<int>(std::max(12L, extent.cx + 12L)))) / atlasWidth;
+                           x + std::min(cellWidth, static_cast<int>(std::max(12L, extent.cx + 12L)))) /
+                       atlasWidth;
             glyph.v1 = static_cast<float>(y + cellHeight) / atlasHeight;
             glyph.advance = static_cast<float>(std::max(12L, extent.cx));
         }
@@ -4198,7 +4245,8 @@ void setupMenuGraffitiFont()
         {
             coverage[i] = static_cast<unsigned char>(
                 (static_cast<unsigned int>(pixels[i * 4]) +
-                 pixels[i * 4 + 1] + pixels[i * 4 + 2]) / 3);
+                 pixels[i * 4 + 1] + pixels[i * 4 + 2]) /
+                3);
         }
 
         glGenTextures(1, &menuGraffitiAtlasTexture);
@@ -4214,9 +4262,8 @@ void setupMenuGraffitiFont()
 
         const unsigned char solidPixel = 255;
         glGenTextures(1, &menuGraffitiSolidTexture);
-    
 
-    glBindTexture(GL_TEXTURE_2D, menuGraffitiSolidTexture);
+        glBindTexture(GL_TEXTURE_2D, menuGraffitiSolidTexture);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 1, 1, 0, GL_RED, GL_UNSIGNED_BYTE, &solidPixel);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -4226,10 +4273,14 @@ void setupMenuGraffitiFont()
     }
     catch (...)
     {
-        if (oldFont && oldFont != HGDI_ERROR) SelectObject(dc, oldFont);
-        if (font) DeleteObject(font);
-        if (oldBitmap && oldBitmap != HGDI_ERROR) SelectObject(dc, oldBitmap);
-        if (bitmap) DeleteObject(bitmap);
+        if (oldFont && oldFont != HGDI_ERROR)
+            SelectObject(dc, oldFont);
+        if (font)
+            DeleteObject(font);
+        if (oldBitmap && oldBitmap != HGDI_ERROR)
+            SelectObject(dc, oldBitmap);
+        if (bitmap)
+            DeleteObject(bitmap);
         DeleteDC(dc);
         if (menuGraffitiAtlasTexture)
             glDeleteTextures(1, &menuGraffitiAtlasTexture);
@@ -4237,10 +4288,14 @@ void setupMenuGraffitiFont()
         throw;
     }
 
-    if (oldFont && oldFont != HGDI_ERROR) SelectObject(dc, oldFont);
-    if (font) DeleteObject(font);
-    if (oldBitmap && oldBitmap != HGDI_ERROR) SelectObject(dc, oldBitmap);
-    if (bitmap) DeleteObject(bitmap);
+    if (oldFont && oldFont != HGDI_ERROR)
+        SelectObject(dc, oldFont);
+    if (font)
+        DeleteObject(font);
+    if (oldBitmap && oldBitmap != HGDI_ERROR)
+        SelectObject(dc, oldBitmap);
+    if (bitmap)
+        DeleteObject(bitmap);
     DeleteDC(dc);
 }
 void configureGraffitiWall(const Maze &targetMaze, const glm::vec3 &spawnPosition)
@@ -4568,13 +4623,15 @@ unsigned int compileMenuWarningShader()
         }
     )";
 
-    auto compile = [](GLenum type, const char *source) -> GLuint {
+    auto compile = [](GLenum type, const char *source) -> GLuint
+    {
         GLuint shader = glCreateShader(type);
         glShaderSource(shader, 1, &source, nullptr);
         glCompileShader(shader);
         GLint ok = GL_FALSE;
         glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-        if (!ok) {
+        if (!ok)
+        {
             char log[2048]{};
             glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
             glDeleteShader(shader);
@@ -4585,7 +4642,8 @@ unsigned int compileMenuWarningShader()
 
     GLuint vertex = compile(GL_VERTEX_SHADER, vs);
     GLuint fragment = 0;
-    try {
+    try
+    {
         fragment = compile(GL_FRAGMENT_SHADER, fs);
         GLuint program = glCreateProgram();
         glAttachShader(program, vertex);
@@ -4595,7 +4653,8 @@ unsigned int compileMenuWarningShader()
         glGetProgramiv(program, GL_LINK_STATUS, &ok);
         glDeleteShader(vertex);
         glDeleteShader(fragment);
-        if (!ok) {
+        if (!ok)
+        {
             char log[2048]{};
             glGetProgramInfoLog(program, sizeof(log), nullptr, log);
             glDeleteProgram(program);
@@ -4603,9 +4662,11 @@ unsigned int compileMenuWarningShader()
         }
         return program;
     }
-    catch (...) {
+    catch (...)
+    {
         glDeleteShader(vertex);
-        if (fragment) glDeleteShader(fragment);
+        if (fragment)
+            glDeleteShader(fragment);
         throw;
     }
 }
@@ -4614,22 +4675,25 @@ void setupMenuWarningTexture()
 {
     const std::string path = "assets/textures/menu_warning_wall.bmp";
     std::ifstream file(path, std::ios::binary);
-    if (!file) throw std::runtime_error("Cannot open " + path);
+    if (!file)
+        throw std::runtime_error("Cannot open " + path);
 
     unsigned char header[54]{};
-    file.read(reinterpret_cast<char*>(header), 54);
+    file.read(reinterpret_cast<char *>(header), 54);
     if (!file || header[0] != 'B' || header[1] != 'M')
         throw std::runtime_error("Invalid menu warning BMP.");
 
-    auto u32 = [&](int i) -> unsigned int {
+    auto u32 = [&](int i) -> unsigned int
+    {
         return static_cast<unsigned int>(header[i]) |
-            (static_cast<unsigned int>(header[i+1]) << 8) |
-            (static_cast<unsigned int>(header[i+2]) << 16) |
-            (static_cast<unsigned int>(header[i+3]) << 24);
+               (static_cast<unsigned int>(header[i + 1]) << 8) |
+               (static_cast<unsigned int>(header[i + 2]) << 16) |
+               (static_cast<unsigned int>(header[i + 3]) << 24);
     };
-    auto u16 = [&](int i) -> unsigned int {
+    auto u16 = [&](int i) -> unsigned int
+    {
         return static_cast<unsigned int>(header[i]) |
-            (static_cast<unsigned int>(header[i+1]) << 8);
+               (static_cast<unsigned int>(header[i + 1]) << 8);
     };
 
     const unsigned int offset = u32(10);
@@ -4644,13 +4708,16 @@ void setupMenuWarningTexture()
     const unsigned int stride = (static_cast<unsigned int>(width * channels) + 3u) & ~3u;
     std::vector<unsigned char> raw(static_cast<size_t>(stride) * height);
     file.seekg(offset, std::ios::beg);
-    file.read(reinterpret_cast<char*>(raw.data()), raw.size());
-    if (!file) throw std::runtime_error("Could not read menu warning BMP pixels.");
+    file.read(reinterpret_cast<char *>(raw.data()), raw.size());
+    if (!file)
+        throw std::runtime_error("Could not read menu warning BMP pixels.");
 
     std::vector<unsigned char> rgb(static_cast<size_t>(width) * height * 3);
-    for (int y = 0; y < height; ++y) {
+    for (int y = 0; y < height; ++y)
+    {
         const int sourceY = signedHeight > 0 ? height - 1 - y : y;
-        for (int x = 0; x < width; ++x) {
+        for (int x = 0; x < width; ++x)
+        {
             const size_t src = static_cast<size_t>(sourceY) * stride + x * channels;
             const size_t dst = (static_cast<size_t>(y) * width + x) * 3;
             rgb[dst] = raw[src + 2];
@@ -4674,13 +4741,12 @@ void setupMenuWarningTexture()
     menuWarningShader = compileMenuWarningShader();
 
     const float vertices[] = {
-        -1.15f,-0.67f,0.0f, 0.0f,1.0f,
-         1.15f,-0.67f,0.0f, 1.0f,1.0f,
-         1.15f, 0.67f,0.0f, 1.0f,0.0f,
-        -1.15f,-0.67f,0.0f, 0.0f,1.0f,
-         1.15f, 0.67f,0.0f, 1.0f,0.0f,
-        -1.15f, 0.67f,0.0f, 0.0f,0.0f
-    };
+        -1.15f, -0.67f, 0.0f, 0.0f, 1.0f,
+        1.15f, -0.67f, 0.0f, 1.0f, 1.0f,
+        1.15f, 0.67f, 0.0f, 1.0f, 0.0f,
+        -1.15f, -0.67f, 0.0f, 0.0f, 1.0f,
+        1.15f, 0.67f, 0.0f, 1.0f, 0.0f,
+        -1.15f, 0.67f, 0.0f, 0.0f, 0.0f};
 
     glGenVertexArrays(1, &menuWarningVAO);
     glGenBuffers(1, &menuWarningVBO);
@@ -4691,14 +4757,15 @@ void setupMenuWarningTexture()
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), nullptr);
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float),
-                          reinterpret_cast<void*>(3 * sizeof(float)));
+                          reinterpret_cast<void *>(3 * sizeof(float)));
     glBindVertexArray(0);
     std::cout << "[MENU] Realistic warning wall texture loaded." << std::endl;
 }
 
 void drawMenuWarningTexture(const glm::mat4 &view, const glm::mat4 &projection)
 {
-    if (!menuWarningShader || !menuWarningTexture) return;
+    if (!menuWarningShader || !menuWarningTexture)
+        return;
 
     const glm::vec3 origin(4.875f, 2.0f, 1.0f);
     const glm::vec3 right(0.0f, 0.0f, 1.0f);
@@ -4709,19 +4776,19 @@ void drawMenuWarningTexture(const glm::mat4 &view, const glm::mat4 &projection)
     model[3] = glm::vec4(origin + normal * 0.012f, 1.0f);
 
     const float vertices[] = {
-        -1.15f,-0.67f,0.0f, 0.0f,1.0f,
-         1.15f,-0.67f,0.0f, 1.0f,1.0f,
-         1.15f, 0.67f,0.0f, 1.0f,0.0f,
-        -1.15f,-0.67f,0.0f, 0.0f,1.0f,
-         1.15f, 0.67f,0.0f, 1.0f,0.0f,
-        -1.15f, 0.67f,0.0f, 0.0f,0.0f
-    };
+        -1.15f, -0.67f, 0.0f, 0.0f, 1.0f,
+        1.15f, -0.67f, 0.0f, 1.0f, 1.0f,
+        1.15f, 0.67f, 0.0f, 1.0f, 0.0f,
+        -1.15f, -0.67f, 0.0f, 0.0f, 1.0f,
+        1.15f, 0.67f, 0.0f, 1.0f, 0.0f,
+        -1.15f, 0.67f, 0.0f, 0.0f, 0.0f};
     std::vector<float> world;
     world.reserve(30);
-    for (int i = 0; i < 6; ++i) {
-        glm::vec3 p = origin + right * vertices[i*5] +
-                      up * vertices[i*5+1] + normal * 0.012f;
-        world.insert(world.end(), {p.x,p.y,p.z,vertices[i*5+3],vertices[i*5+4]});
+    for (int i = 0; i < 6; ++i)
+    {
+        glm::vec3 p = origin + right * vertices[i * 5] +
+                      up * vertices[i * 5 + 1] + normal * 0.012f;
+        world.insert(world.end(), {p.x, p.y, p.z, vertices[i * 5 + 3], vertices[i * 5 + 4]});
     }
 
     GLint oldProgram = 0, oldVAO = 0, oldTexture = 0;
@@ -4871,57 +4938,59 @@ void drawMenuWallDoodle(const glm::mat4 &view, const glm::mat4 &projection)
         return origin + right * x + up * y + normal * offset;
     };
 
-    auto vertex = [&](std::vector<float>& out, float x, float y, float offset = 0.006f)
+    auto vertex = [&](std::vector<float> &out, float x, float y, float offset = 0.006f)
     {
         glm::vec3 p = shapePos(x, y, offset);
         out.insert(out.end(), {p.x, p.y, p.z, 0.5f, 0.5f});
     };
 
-    auto triangle = [&](std::vector<float>& out, float ax, float ay, float bx, float by, float cx, float cy)
+    auto triangle = [&](std::vector<float> &out, float ax, float ay, float bx, float by, float cx, float cy)
     {
-        vertex(out, ax, ay); vertex(out, bx, by); vertex(out, cx, cy);
+        vertex(out, ax, ay);
+        vertex(out, bx, by);
+        vertex(out, cx, cy);
     };
 
-    auto stroke = [&](std::vector<float>& out, float x1, float y1, float x2, float y2, float width)
+    auto stroke = [&](std::vector<float> &out, float x1, float y1, float x2, float y2, float width)
     {
         glm::vec2 d(x2 - x1, y2 - y1);
         float len = glm::length(d);
-        if (len < 0.0001f) return;
+        if (len < 0.0001f)
+            return;
         d /= len;
         glm::vec2 n(-d.y * width * 0.5f, d.x * width * 0.5f);
-        triangle(out, x1+n.x,y1+n.y, x1-n.x,y1-n.y, x2-n.x,y2-n.y);
-        triangle(out, x1+n.x,y1+n.y, x2-n.x,y2-n.y, x2+n.x,y2+n.y);
+        triangle(out, x1 + n.x, y1 + n.y, x1 - n.x, y1 - n.y, x2 - n.x, y2 - n.y);
+        triangle(out, x1 + n.x, y1 + n.y, x2 - n.x, y2 - n.y, x2 + n.x, y2 + n.y);
     };
 
-
     // Jagged claw marks surrounding and tearing through the warning.
-    stroke(clawVertices,-1.00f,0.43f,-0.79f,0.12f,0.035f);
-    stroke(clawVertices,-0.79f,0.12f,-0.91f,-0.12f,0.025f);
-    stroke(clawVertices,-0.72f,0.39f,-0.55f,0.05f,0.030f);
-    stroke(clawVertices,-0.55f,0.05f,-0.68f,-0.32f,0.022f);
-    stroke(clawVertices,-0.43f,0.31f,-0.30f,0.02f,0.024f);
-    stroke(clawVertices,0.70f,0.42f,0.88f,0.12f,0.035f);
-    stroke(clawVertices,0.88f,0.12f,0.76f,-0.19f,0.026f);
-    stroke(clawVertices,0.92f,0.35f,1.08f,0.02f,0.030f);
-    stroke(clawVertices,1.08f,0.02f,0.00f + 0.96f,-0.34f,0.022f);
-    stroke(clawVertices,0.55f,0.28f,0.67f,-0.08f,0.024f);
+    stroke(clawVertices, -1.00f, 0.43f, -0.79f, 0.12f, 0.035f);
+    stroke(clawVertices, -0.79f, 0.12f, -0.91f, -0.12f, 0.025f);
+    stroke(clawVertices, -0.72f, 0.39f, -0.55f, 0.05f, 0.030f);
+    stroke(clawVertices, -0.55f, 0.05f, -0.68f, -0.32f, 0.022f);
+    stroke(clawVertices, -0.43f, 0.31f, -0.30f, 0.02f, 0.024f);
+    stroke(clawVertices, 0.70f, 0.42f, 0.88f, 0.12f, 0.035f);
+    stroke(clawVertices, 0.88f, 0.12f, 0.76f, -0.19f, 0.026f);
+    stroke(clawVertices, 0.92f, 0.35f, 1.08f, 0.02f, 0.030f);
+    stroke(clawVertices, 1.08f, 0.02f, 0.00f + 0.96f, -0.34f, 0.022f);
+    stroke(clawVertices, 0.55f, 0.28f, 0.67f, -0.08f, 0.024f);
 
     // Short frantic scratches and cuts.
-    stroke(clawVertices,-1.10f,-0.42f,-0.94f,-0.51f,0.014f);
-    stroke(clawVertices,-0.88f,0.55f,-0.78f,0.49f,0.012f);
-    stroke(clawVertices,0.96f,0.54f,1.08f,0.48f,0.013f);
-    stroke(clawVertices,0.83f,-0.53f,1.00f,-0.59f,0.015f);
-    stroke(clawVertices,-0.38f,-0.58f,-0.23f,-0.64f,0.012f);
-    stroke(clawVertices,0.48f,0.61f,0.60f,0.55f,0.012f);
-    auto circle = [&](std::vector<float>& out, float cx, float cy, float radius, int segments)
+    stroke(clawVertices, -1.10f, -0.42f, -0.94f, -0.51f, 0.014f);
+    stroke(clawVertices, -0.88f, 0.55f, -0.78f, 0.49f, 0.012f);
+    stroke(clawVertices, 0.96f, 0.54f, 1.08f, 0.48f, 0.013f);
+    stroke(clawVertices, 0.83f, -0.53f, 1.00f, -0.59f, 0.015f);
+    stroke(clawVertices, -0.38f, -0.58f, -0.23f, -0.64f, 0.012f);
+    stroke(clawVertices, 0.48f, 0.61f, 0.60f, 0.55f, 0.012f);
+    auto circle = [&](std::vector<float> &out, float cx, float cy, float radius, int segments)
     {
         for (int i = 0; i < segments; ++i)
         {
             float a0 = 6.2831853f * i / segments;
             float a1 = 6.2831853f * (i + 1) / segments;
             triangle(out, cx, cy,
-                     cx + std::cos(a0)*radius, cy + std::sin(a0)*radius,
-                     cx + std::cos(a1)*radius, cy + std::sin(a1)*radius);
+                     cx + std::cos(a0) * radius, cy + std::sin(a0) * radius,
+                     cx + std::cos(a1) * radius, cy + std::sin(a1) * radius);
         }
     };
 
@@ -4932,145 +5001,145 @@ void drawMenuWallDoodle(const glm::mat4 &view, const glm::mat4 &projection)
         float x0 = -0.39f + 0.78f * i / 32.0f;
         float x1 = -0.39f + 0.78f * (i + 1) / 32.0f;
         float t0 = x0 / 0.39f, t1 = x1 / 0.39f;
-        float h0 = std::sqrt(std::max(0.0f, 1.0f - t0*t0));
-        float h1 = std::sqrt(std::max(0.0f, 1.0f - t1*t1));
-        float top0 = eyeY + 0.145f*h0;
-        float top1 = eyeY + 0.145f*h1;
-        float bot0 = eyeY - 0.105f*h0;
-        float bot1 = eyeY - 0.105f*h1;
-        triangle(eyeFill, x0,top0, x0,bot0, x1,bot1);
-        triangle(eyeFill, x0,top0, x1,bot1, x1,top1);
+        float h0 = std::sqrt(std::max(0.0f, 1.0f - t0 * t0));
+        float h1 = std::sqrt(std::max(0.0f, 1.0f - t1 * t1));
+        float top0 = eyeY + 0.145f * h0;
+        float top1 = eyeY + 0.145f * h1;
+        float bot0 = eyeY - 0.105f * h0;
+        float bot1 = eyeY - 0.105f * h1;
+        triangle(eyeFill, x0, top0, x0, bot0, x1, bot1);
+        triangle(eyeFill, x0, top0, x1, bot1, x1, top1);
 
-        stroke(eyeInk, x0,top0, x1,top1, 0.025f);
-        stroke(eyeInk, x0,bot0, x1,bot1, 0.020f);
+        stroke(eyeInk, x0, top0, x1, top1, 0.025f);
+        stroke(eyeInk, x0, bot0, x1, bot1, 0.020f);
     }
 
     // Torn eyelid creases and corners.
-    stroke(eyeInk,-0.39f,eyeY,-0.49f,eyeY+0.045f,0.026f);
-    stroke(eyeInk,-0.49f,eyeY+0.045f,-0.53f,eyeY+0.015f,0.012f);
-    stroke(eyeInk,0.38f,eyeY,0.48f,eyeY-0.035f,0.028f);
-    stroke(eyeInk,0.48f,eyeY-0.035f,0.52f,eyeY+0.005f,0.012f);
-    stroke(eyeInk,-0.25f,1.19f,-0.12f,1.225f,0.012f);
-    stroke(eyeInk,0.17f,1.205f,0.29f,1.17f,0.010f);
-    stroke(eyeInk,-0.30f,0.91f,-0.18f,0.885f,0.010f);
+    stroke(eyeInk, -0.39f, eyeY, -0.49f, eyeY + 0.045f, 0.026f);
+    stroke(eyeInk, -0.49f, eyeY + 0.045f, -0.53f, eyeY + 0.015f, 0.012f);
+    stroke(eyeInk, 0.38f, eyeY, 0.48f, eyeY - 0.035f, 0.028f);
+    stroke(eyeInk, 0.48f, eyeY - 0.035f, 0.52f, eyeY + 0.005f, 0.012f);
+    stroke(eyeInk, -0.25f, 1.19f, -0.12f, 1.225f, 0.012f);
+    stroke(eyeInk, 0.17f, 1.205f, 0.29f, 1.17f, 0.010f);
+    stroke(eyeInk, -0.30f, 0.91f, -0.18f, 0.885f, 0.010f);
 
     // Bloodshot veins in the sclera.
-    stroke(eyeInk,-0.31f,1.045f,-0.22f,1.075f,0.008f);
-    stroke(eyeInk,-0.22f,1.075f,-0.17f,1.055f,0.006f);
-    stroke(eyeInk,0.28f,1.04f,0.20f,1.075f,0.008f);
-    stroke(eyeInk,0.20f,1.075f,0.16f,1.055f,0.006f);
+    stroke(eyeInk, -0.31f, 1.045f, -0.22f, 1.075f, 0.008f);
+    stroke(eyeInk, -0.22f, 1.075f, -0.17f, 1.055f, 0.006f);
+    stroke(eyeInk, 0.28f, 1.04f, 0.20f, 1.075f, 0.008f);
+    stroke(eyeInk, 0.20f, 1.075f, 0.16f, 1.055f, 0.006f);
 
     // Iris and pupil.
-    circle(irisVertices,0.035f,1.015f,0.090f,32);
-    circle(pupilVertices,0.045f,1.015f,0.036f,24);
+    circle(irisVertices, 0.035f, 1.015f, 0.090f, 32);
+    circle(pupilVertices, 0.045f, 1.015f, 0.036f, 24);
 
     // Blood runs out of the lower-right eyelid, then snakes across both lines.
-    stroke(bloodVertices,0.18f,0.94f,0.20f,0.78f,0.075f);
-    stroke(bloodVertices,0.20f,0.78f,0.12f,0.60f,0.060f);
-    stroke(bloodVertices,0.12f,0.60f,0.18f,0.43f,0.050f);
-    stroke(bloodVertices,0.18f,0.43f,0.02f,0.25f,0.065f);
-    stroke(bloodVertices,0.02f,0.25f,0.10f,0.07f,0.048f);
-    stroke(bloodVertices,0.10f,0.07f,0.28f,-0.10f,0.058f);
-    stroke(bloodVertices,0.28f,-0.10f,0.19f,-0.29f,0.043f);
-    stroke(bloodVertices,0.19f,-0.29f,0.32f,-0.48f,0.052f);
-    stroke(bloodVertices,0.32f,-0.48f,0.29f,-0.70f,0.035f);
+    stroke(bloodVertices, 0.18f, 0.94f, 0.20f, 0.78f, 0.075f);
+    stroke(bloodVertices, 0.20f, 0.78f, 0.12f, 0.60f, 0.060f);
+    stroke(bloodVertices, 0.12f, 0.60f, 0.18f, 0.43f, 0.050f);
+    stroke(bloodVertices, 0.18f, 0.43f, 0.02f, 0.25f, 0.065f);
+    stroke(bloodVertices, 0.02f, 0.25f, 0.10f, 0.07f, 0.048f);
+    stroke(bloodVertices, 0.10f, 0.07f, 0.28f, -0.10f, 0.058f);
+    stroke(bloodVertices, 0.28f, -0.10f, 0.19f, -0.29f, 0.043f);
+    stroke(bloodVertices, 0.19f, -0.29f, 0.32f, -0.48f, 0.052f);
+    stroke(bloodVertices, 0.32f, -0.48f, 0.29f, -0.70f, 0.035f);
 
     // Secondary trails branching from the main stream.
-    stroke(bloodVertices,0.14f,0.55f,-0.02f,0.43f,0.025f);
-    stroke(bloodVertices,-0.02f,0.43f,-0.10f,0.30f,0.014f);
-    stroke(bloodVertices,0.05f,0.18f,-0.12f,0.04f,0.022f);
-    stroke(bloodVertices,-0.12f,0.04f,-0.16f,-0.13f,0.012f);
-    stroke(bloodVertices,0.24f,-0.19f,0.42f,-0.31f,0.020f);
-    stroke(bloodVertices,0.42f,-0.31f,0.46f,-0.44f,0.011f);
+    stroke(bloodVertices, 0.14f, 0.55f, -0.02f, 0.43f, 0.025f);
+    stroke(bloodVertices, -0.02f, 0.43f, -0.10f, 0.30f, 0.014f);
+    stroke(bloodVertices, 0.05f, 0.18f, -0.12f, 0.04f, 0.022f);
+    stroke(bloodVertices, -0.12f, 0.04f, -0.16f, -0.13f, 0.012f);
+    stroke(bloodVertices, 0.24f, -0.19f, 0.42f, -0.31f, 0.020f);
+    stroke(bloodVertices, 0.42f, -0.31f, 0.46f, -0.44f, 0.011f);
 
     // Irregular hanging drops and splashes.
-    circle(bloodVertices,0.29f,-0.73f,0.040f,12);
-    circle(bloodVertices,-0.16f,-0.16f,0.022f,10);
-    circle(bloodVertices,0.46f,-0.47f,0.026f,10);
-    circle(bloodVertices,0.19f,0.75f,0.035f,12);
-    triangle(bloodVertices,0.25f,-0.70f,0.33f,-0.70f,0.29f,-0.82f);
-    triangle(bloodVertices,-0.18f,-0.12f,-0.13f,-0.13f,-0.17f,-0.24f);
+    circle(bloodVertices, 0.29f, -0.73f, 0.040f, 12);
+    circle(bloodVertices, -0.16f, -0.16f, 0.022f, 10);
+    circle(bloodVertices, 0.46f, -0.47f, 0.026f, 10);
+    circle(bloodVertices, 0.19f, 0.75f, 0.035f, 12);
+    triangle(bloodVertices, 0.25f, -0.70f, 0.33f, -0.70f, 0.29f, -0.82f);
+    triangle(bloodVertices, -0.18f, -0.12f, -0.13f, -0.13f, -0.17f, -0.24f);
 
     // Wet highlights make the blood read as a thick, uneven smear.
-    stroke(bloodHighlights,0.17f,0.82f,0.15f,0.65f,0.009f);
-    stroke(bloodHighlights,0.14f,0.39f,0.08f,0.29f,0.008f);
-    stroke(bloodHighlights,0.12f,-0.01f,0.19f,-0.09f,0.007f);
-    stroke(bloodHighlights,0.30f,-0.34f,0.31f,-0.43f,0.006f);
+    stroke(bloodHighlights, 0.17f, 0.82f, 0.15f, 0.65f, 0.009f);
+    stroke(bloodHighlights, 0.14f, 0.39f, 0.08f, 0.29f, 0.008f);
+    stroke(bloodHighlights, 0.12f, -0.01f, 0.19f, -0.09f, 0.007f);
+    stroke(bloodHighlights, 0.30f, -0.34f, 0.31f, -0.43f, 0.006f);
 
     // Jagged claw marks surrounding and tearing through the warning.
-    stroke(clawVertices,-1.00f,0.43f,-0.79f,0.12f,0.035f);
-    stroke(clawVertices,-0.79f,0.12f,-0.91f,-0.12f,0.025f);
-    stroke(clawVertices,-0.72f,0.39f,-0.55f,0.05f,0.030f);
-    stroke(clawVertices,-0.55f,0.05f,-0.68f,-0.32f,0.022f);
-    stroke(clawVertices,-0.43f,0.31f,-0.30f,0.02f,0.024f);
-    stroke(clawVertices,0.70f,0.42f,0.88f,0.12f,0.035f);
-    stroke(clawVertices,0.88f,0.12f,0.76f,-0.19f,0.026f);
-    stroke(clawVertices,0.92f,0.35f,1.08f,0.02f,0.030f);
-    stroke(clawVertices,1.08f,0.02f,0.00f + 0.96f,-0.34f,0.022f);
-    stroke(clawVertices,0.55f,0.28f,0.67f,-0.08f,0.024f);
+    stroke(clawVertices, -1.00f, 0.43f, -0.79f, 0.12f, 0.035f);
+    stroke(clawVertices, -0.79f, 0.12f, -0.91f, -0.12f, 0.025f);
+    stroke(clawVertices, -0.72f, 0.39f, -0.55f, 0.05f, 0.030f);
+    stroke(clawVertices, -0.55f, 0.05f, -0.68f, -0.32f, 0.022f);
+    stroke(clawVertices, -0.43f, 0.31f, -0.30f, 0.02f, 0.024f);
+    stroke(clawVertices, 0.70f, 0.42f, 0.88f, 0.12f, 0.035f);
+    stroke(clawVertices, 0.88f, 0.12f, 0.76f, -0.19f, 0.026f);
+    stroke(clawVertices, 0.92f, 0.35f, 1.08f, 0.02f, 0.030f);
+    stroke(clawVertices, 1.08f, 0.02f, 0.00f + 0.96f, -0.34f, 0.022f);
+    stroke(clawVertices, 0.55f, 0.28f, 0.67f, -0.08f, 0.024f);
 
     // Short frantic scratches and cuts.
-    stroke(clawVertices,-1.10f,-0.42f,-0.94f,-0.51f,0.014f);
-    stroke(clawVertices,-0.88f,0.55f,-0.78f,0.49f,0.012f);
-    stroke(clawVertices,0.96f,0.54f,1.08f,0.48f,0.013f);
-    stroke(clawVertices,0.83f,-0.53f,1.00f,-0.59f,0.015f);
-    stroke(clawVertices,-0.38f,-0.58f,-0.23f,-0.64f,0.012f);
-    stroke(clawVertices,0.48f,0.61f,0.60f,0.55f,0.012f);
+    stroke(clawVertices, -1.10f, -0.42f, -0.94f, -0.51f, 0.014f);
+    stroke(clawVertices, -0.88f, 0.55f, -0.78f, 0.49f, 0.012f);
+    stroke(clawVertices, 0.96f, 0.54f, 1.08f, 0.48f, 0.013f);
+    stroke(clawVertices, 0.83f, -0.53f, 1.00f, -0.59f, 0.015f);
+    stroke(clawVertices, -0.38f, -0.58f, -0.23f, -0.64f, 0.012f);
+    stroke(clawVertices, 0.48f, 0.61f, 0.60f, 0.55f, 0.012f);
     // Jagged claw marks surrounding and tearing through the warning.
-    stroke(clawVertices,-1.00f,0.43f,-0.79f,0.12f,0.035f);
-    stroke(clawVertices,-0.79f,0.12f,-0.91f,-0.12f,0.025f);
-    stroke(clawVertices,-0.72f,0.39f,-0.55f,0.05f,0.030f);
-    stroke(clawVertices,-0.55f,0.05f,-0.68f,-0.32f,0.022f);
-    stroke(clawVertices,-0.43f,0.31f,-0.30f,0.02f,0.024f);
-    stroke(clawVertices,0.70f,0.42f,0.88f,0.12f,0.035f);
-    stroke(clawVertices,0.88f,0.12f,0.76f,-0.19f,0.026f);
-    stroke(clawVertices,0.92f,0.35f,1.08f,0.02f,0.030f);
-    stroke(clawVertices,1.08f,0.02f,0.00f + 0.96f,-0.34f,0.022f);
-    stroke(clawVertices,0.55f,0.28f,0.67f,-0.08f,0.024f);
+    stroke(clawVertices, -1.00f, 0.43f, -0.79f, 0.12f, 0.035f);
+    stroke(clawVertices, -0.79f, 0.12f, -0.91f, -0.12f, 0.025f);
+    stroke(clawVertices, -0.72f, 0.39f, -0.55f, 0.05f, 0.030f);
+    stroke(clawVertices, -0.55f, 0.05f, -0.68f, -0.32f, 0.022f);
+    stroke(clawVertices, -0.43f, 0.31f, -0.30f, 0.02f, 0.024f);
+    stroke(clawVertices, 0.70f, 0.42f, 0.88f, 0.12f, 0.035f);
+    stroke(clawVertices, 0.88f, 0.12f, 0.76f, -0.19f, 0.026f);
+    stroke(clawVertices, 0.92f, 0.35f, 1.08f, 0.02f, 0.030f);
+    stroke(clawVertices, 1.08f, 0.02f, 0.00f + 0.96f, -0.34f, 0.022f);
+    stroke(clawVertices, 0.55f, 0.28f, 0.67f, -0.08f, 0.024f);
 
     // Short frantic scratches and cuts.
-    stroke(clawVertices,-1.10f,-0.42f,-0.94f,-0.51f,0.014f);
-    stroke(clawVertices,-0.88f,0.55f,-0.78f,0.49f,0.012f);
-    stroke(clawVertices,0.96f,0.54f,1.08f,0.48f,0.013f);
-    stroke(clawVertices,0.83f,-0.53f,1.00f,-0.59f,0.015f);
-    stroke(clawVertices,-0.38f,-0.58f,-0.23f,-0.64f,0.012f);
-    stroke(clawVertices,0.48f,0.61f,0.60f,0.55f,0.012f);
+    stroke(clawVertices, -1.10f, -0.42f, -0.94f, -0.51f, 0.014f);
+    stroke(clawVertices, -0.88f, 0.55f, -0.78f, 0.49f, 0.012f);
+    stroke(clawVertices, 0.96f, 0.54f, 1.08f, 0.48f, 0.013f);
+    stroke(clawVertices, 0.83f, -0.53f, 1.00f, -0.59f, 0.015f);
+    stroke(clawVertices, -0.38f, -0.58f, -0.23f, -0.64f, 0.012f);
+    stroke(clawVertices, 0.48f, 0.61f, 0.60f, 0.55f, 0.012f);
     // Jagged claw marks surrounding and tearing through the warning.
-    stroke(clawVertices,-1.00f,0.43f,-0.79f,0.12f,0.035f);
-    stroke(clawVertices,-0.79f,0.12f,-0.91f,-0.12f,0.025f);
-    stroke(clawVertices,-0.72f,0.39f,-0.55f,0.05f,0.030f);
-    stroke(clawVertices,-0.55f,0.05f,-0.68f,-0.32f,0.022f);
-    stroke(clawVertices,-0.43f,0.31f,-0.30f,0.02f,0.024f);
-    stroke(clawVertices,0.70f,0.42f,0.88f,0.12f,0.035f);
-    stroke(clawVertices,0.88f,0.12f,0.76f,-0.19f,0.026f);
-    stroke(clawVertices,0.92f,0.35f,1.08f,0.02f,0.030f);
-    stroke(clawVertices,1.08f,0.02f,0.00f + 0.96f,-0.34f,0.022f);
-    stroke(clawVertices,0.55f,0.28f,0.67f,-0.08f,0.024f);
+    stroke(clawVertices, -1.00f, 0.43f, -0.79f, 0.12f, 0.035f);
+    stroke(clawVertices, -0.79f, 0.12f, -0.91f, -0.12f, 0.025f);
+    stroke(clawVertices, -0.72f, 0.39f, -0.55f, 0.05f, 0.030f);
+    stroke(clawVertices, -0.55f, 0.05f, -0.68f, -0.32f, 0.022f);
+    stroke(clawVertices, -0.43f, 0.31f, -0.30f, 0.02f, 0.024f);
+    stroke(clawVertices, 0.70f, 0.42f, 0.88f, 0.12f, 0.035f);
+    stroke(clawVertices, 0.88f, 0.12f, 0.76f, -0.19f, 0.026f);
+    stroke(clawVertices, 0.92f, 0.35f, 1.08f, 0.02f, 0.030f);
+    stroke(clawVertices, 1.08f, 0.02f, 0.00f + 0.96f, -0.34f, 0.022f);
+    stroke(clawVertices, 0.55f, 0.28f, 0.67f, -0.08f, 0.024f);
 
     // Short frantic scratches and cuts.
-    stroke(clawVertices,-1.10f,-0.42f,-0.94f,-0.51f,0.014f);
-    stroke(clawVertices,-0.88f,0.55f,-0.78f,0.49f,0.012f);
-    stroke(clawVertices,0.96f,0.54f,1.08f,0.48f,0.013f);
-    stroke(clawVertices,0.83f,-0.53f,1.00f,-0.59f,0.015f);
-    stroke(clawVertices,-0.38f,-0.58f,-0.23f,-0.64f,0.012f);
-    stroke(clawVertices,0.48f,0.61f,0.60f,0.55f,0.012f);
+    stroke(clawVertices, -1.10f, -0.42f, -0.94f, -0.51f, 0.014f);
+    stroke(clawVertices, -0.88f, 0.55f, -0.78f, 0.49f, 0.012f);
+    stroke(clawVertices, 0.96f, 0.54f, 1.08f, 0.48f, 0.013f);
+    stroke(clawVertices, 0.83f, -0.53f, 1.00f, -0.59f, 0.015f);
+    stroke(clawVertices, -0.38f, -0.58f, -0.23f, -0.64f, 0.012f);
+    stroke(clawVertices, 0.48f, 0.61f, 0.60f, 0.55f, 0.012f);
     glBindTexture(GL_TEXTURE_2D, menuGraffitiSolidTexture);
-    auto drawShape = [&](const std::vector<float>& data, float r, float g, float b, float a)
+    auto drawShape = [&](const std::vector<float> &data, float r, float g, float b, float a)
     {
-        if (data.empty()) return;
-        glUniform4f(glGetUniformLocation(graffitiShader, "inkColor"), r,g,b,a);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.size()*sizeof(float)),
+        if (data.empty())
+            return;
+        glUniform4f(glGetUniformLocation(graffitiShader, "inkColor"), r, g, b, a);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.size() * sizeof(float)),
                      data.data(), GL_DYNAMIC_DRAW);
-        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(data.size()/5));
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(data.size() / 5));
     };
 
-    drawShape(eyeInk,0.055f,0.012f,0.014f,0.98f);
-    drawShape(clawVertices,0.035f,0.006f,0.010f,0.92f);
-    drawShape(irisVertices,0.30f,0.018f,0.025f,1.0f);
-    drawShape(pupilVertices,0.008f,0.003f,0.004f,1.0f);
-    drawShape(bloodVertices,0.25f,0.008f,0.016f,0.94f);
-    drawShape(bloodHighlights,0.48f,0.045f,0.045f,0.55f);
-
+    drawShape(eyeInk, 0.055f, 0.012f, 0.014f, 0.98f);
+    drawShape(clawVertices, 0.035f, 0.006f, 0.010f, 0.92f);
+    drawShape(irisVertices, 0.30f, 0.018f, 0.025f, 1.0f);
+    drawShape(pupilVertices, 0.008f, 0.003f, 0.004f, 1.0f);
+    drawShape(bloodVertices, 0.25f, 0.008f, 0.016f, 0.94f);
+    drawShape(bloodHighlights, 0.48f, 0.045f, 0.045f, 0.55f);
 
     glBindVertexArray(static_cast<GLuint>(oldVAO));
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(oldBuffer));
@@ -5085,12 +5154,336 @@ void drawMenuWallDoodle(const glm::mat4 &view, const glm::mat4 &projection)
         glDisable(GL_DEPTH_TEST);
     glUseProgram(static_cast<GLuint>(oldProgram));
 }
+unsigned int compilePngWallDecalShader()
+{
+    const char *vertexSource = R"(
+        #version 330 core
+        layout (location = 0) in vec3 aPosition;
+        layout (location = 1) in vec2 aTexCoord;
+
+        uniform mat4 view;
+        uniform mat4 projection;
+
+        out vec2 TexCoord;
+
+        void main()
+        {
+            TexCoord = aTexCoord;
+            gl_Position = projection * view * vec4(aPosition, 1.0);
+        }
+    )";
+
+    const char *fragmentSource = R"(
+        #version 330 core
+        in vec2 TexCoord;
+        out vec4 FragColor;
+
+        uniform sampler2D decalTexture;
+
+        void main()
+        {
+            vec4 color = texture(decalTexture, TexCoord);
+            if (color.a < 0.01)
+                discard;
+            FragColor = color;
+        }
+    )";
+
+    auto compileStage = [](GLenum type, const char *source) -> GLuint
+    {
+        GLuint shader = glCreateShader(type);
+        glShaderSource(shader, 1, &source, nullptr);
+        glCompileShader(shader);
+
+        GLint success = GL_FALSE;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
+
+        if (!success)
+        {
+            GLint length = 0;
+            glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
+            std::string log(static_cast<size_t>(std::max(1, length)), '\0');
+            glGetShaderInfoLog(shader, length, nullptr, log.data());
+            glDeleteShader(shader);
+            throw std::runtime_error("PNG decal shader compilation failed: " + log);
+        }
+
+        return shader;
+    };
+
+    GLuint vertex = compileStage(GL_VERTEX_SHADER, vertexSource);
+    GLuint fragment = 0;
+    GLuint program = 0;
+
+    try
+    {
+        fragment = compileStage(GL_FRAGMENT_SHADER, fragmentSource);
+        program = glCreateProgram();
+        glAttachShader(program, vertex);
+        glAttachShader(program, fragment);
+        glLinkProgram(program);
+
+        GLint success = GL_FALSE;
+        glGetProgramiv(program, GL_LINK_STATUS, &success);
+
+        if (!success)
+        {
+            GLint length = 0;
+            glGetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
+            std::string log(static_cast<size_t>(std::max(1, length)), '\0');
+            glGetProgramInfoLog(program, length, nullptr, log.data());
+            throw std::runtime_error("PNG decal shader link failed: " + log);
+        }
+    }
+    catch (...)
+    {
+        if (program)
+            glDeleteProgram(program);
+        if (fragment)
+            glDeleteShader(fragment);
+        glDeleteShader(vertex);
+        throw;
+    }
+
+    glDetachShader(program, vertex);
+    glDetachShader(program, fragment);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    return program;
+}
+
+void setupPngWallDecalRenderer()
+{
+    const std::string path =
+        "C:/Users/Khen/Downloads/nowaytohide.png";
+
+    int channels = 0;
+    stbi_uc *pixels = stbi_load(
+        path.c_str(),
+        &pngWallDecalWidth,
+        &pngWallDecalHeight,
+        &channels,
+        STBI_rgb_alpha);
+
+    if (!pixels)
+    {
+        std::cerr << "[PNG DECAL] Failed to load " << path
+                  << ": " << stbi_failure_reason() << "\n";
+        return;
+    }
+
+    pngWallDecalShader = compilePngWallDecalShader();
+
+    glGenTextures(1, &pngWallDecalTexture);
+    glBindTexture(GL_TEXTURE_2D, pngWallDecalTexture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    glTexImage2D(
+        GL_TEXTURE_2D, 0, GL_RGBA8,
+        pngWallDecalWidth, pngWallDecalHeight, 0,
+        GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    stbi_image_free(pixels);
+
+    glGenVertexArrays(1, &pngWallDecalVAO);
+    glGenBuffers(1, &pngWallDecalVBO);
+
+    glBindVertexArray(pngWallDecalVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, pngWallDecalVBO);
+
+    glBufferData(
+        GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(6 * 5 * sizeof(float)),
+        nullptr,
+        GL_DYNAMIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(
+        0, 3, GL_FLOAT, GL_FALSE,
+        5 * sizeof(float), reinterpret_cast<void *>(0));
+
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(
+        1, 2, GL_FLOAT, GL_FALSE,
+        5 * sizeof(float),
+        reinterpret_cast<void *>(3 * sizeof(float)));
+
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    std::cout << "[PNG DECAL] Loaded original transparent PNG: "
+              << pngWallDecalWidth << "x" << pngWallDecalHeight << "\n";
+}
+
+void drawPngWallDecal(
+    const glm::mat4 &view,
+    const glm::mat4 &projection,
+    const glm::vec3 &wallCenter,
+    const glm::vec3 &wallNormal,
+    const glm::vec3 &wallRight,
+    float requestedHeight,
+    float maxWidth)
+{
+    if (!pngWallDecalShader || !pngWallDecalTexture ||
+        !pngWallDecalVAO || !pngWallDecalVBO ||
+        pngWallDecalWidth <= 0 || pngWallDecalHeight <= 0)
+        return;
+
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const float aspect =
+        static_cast<float>(pngWallDecalWidth) /
+        static_cast<float>(pngWallDecalHeight);
+
+    float height = requestedHeight;
+    float width = height * aspect;
+
+    if (width > maxWidth)
+    {
+        width = maxWidth;
+        height = width / aspect;
+    }
+
+    const glm::vec3 center = wallCenter + wallNormal * 0.018f;
+
+    const glm::vec3 topLeft =
+        center - wallRight * (width * 0.5f) + up * (height * 0.5f);
+    const glm::vec3 bottomLeft =
+        center - wallRight * (width * 0.5f) - up * (height * 0.5f);
+    const glm::vec3 bottomRight =
+        center + wallRight * (width * 0.5f) - up * (height * 0.5f);
+    const glm::vec3 topRight =
+        center + wallRight * (width * 0.5f) + up * (height * 0.5f);
+
+    std::vector<float> vertices;
+    vertices.reserve(30);
+
+    auto addVertex = [&](const glm::vec3 &p, float u, float v)
+    {
+        vertices.push_back(p.x);
+        vertices.push_back(p.y);
+        vertices.push_back(p.z);
+        vertices.push_back(u);
+        vertices.push_back(v);
+    };
+
+    // Flip V so the original top-down PNG is displayed upright.
+    addVertex(topLeft, 0.0f, 1.0f);
+    addVertex(bottomLeft, 0.0f, 0.0f);
+    addVertex(bottomRight, 1.0f, 0.0f);
+
+    addVertex(topLeft, 0.0f, 1.0f);
+    addVertex(bottomRight, 1.0f, 0.0f);
+    addVertex(topRight, 1.0f, 1.0f);
+
+    GLint oldProgram = 0;
+    GLint oldVAO = 0;
+    GLint oldBuffer = 0;
+    GLint oldActiveTexture = 0;
+    GLint oldTexture0 = 0;
+    GLint oldSrcRGB = 0;
+    GLint oldDstRGB = 0;
+    GLint oldSrcAlpha = 0;
+    GLint oldDstAlpha = 0;
+    GLboolean oldDepthMask = GL_TRUE;
+
+    glGetIntegerv(GL_CURRENT_PROGRAM, &oldProgram);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVAO);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &oldBuffer);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &oldActiveTexture);
+
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTexture0);
+
+    glGetIntegerv(GL_BLEND_SRC_RGB, &oldSrcRGB);
+    glGetIntegerv(GL_BLEND_DST_RGB, &oldDstRGB);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &oldSrcAlpha);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &oldDstAlpha);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &oldDepthMask);
+
+    const GLboolean oldBlend = glIsEnabled(GL_BLEND);
+    const GLboolean oldDepthTest = glIsEnabled(GL_DEPTH_TEST);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    glUseProgram(pngWallDecalShader);
+
+    glUniformMatrix4fv(
+        glGetUniformLocation(pngWallDecalShader, "view"),
+        1, GL_FALSE, glm::value_ptr(view));
+
+    glUniformMatrix4fv(
+        glGetUniformLocation(pngWallDecalShader, "projection"),
+        1, GL_FALSE, glm::value_ptr(projection));
+
+    glUniform1i(
+        glGetUniformLocation(pngWallDecalShader, "decalTexture"), 0);
+
+    glBindTexture(GL_TEXTURE_2D, pngWallDecalTexture);
+    glBindVertexArray(pngWallDecalVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, pngWallDecalVBO);
+
+    glBufferSubData(
+        GL_ARRAY_BUFFER, 0,
+        static_cast<GLsizeiptr>(vertices.size() * sizeof(float)),
+        vertices.data());
+
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    glBindVertexArray(static_cast<GLuint>(oldVAO));
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(oldBuffer));
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(oldTexture0));
+    glActiveTexture(static_cast<GLenum>(oldActiveTexture));
+
+    glBlendFuncSeparate(oldSrcRGB, oldDstRGB, oldSrcAlpha, oldDstAlpha);
+    glDepthMask(oldDepthMask);
+
+    if (!oldBlend)
+        glDisable(GL_BLEND);
+    if (!oldDepthTest)
+        glDisable(GL_DEPTH_TEST);
+
+    glUseProgram(static_cast<GLuint>(oldProgram));
+}
+
+void cleanupPngWallDecalRenderer()
+{
+    if (pngWallDecalTexture)
+        glDeleteTextures(1, &pngWallDecalTexture);
+    if (pngWallDecalShader)
+        glDeleteProgram(pngWallDecalShader);
+    if (pngWallDecalVAO)
+        glDeleteVertexArrays(1, &pngWallDecalVAO);
+    if (pngWallDecalVBO)
+        glDeleteBuffers(1, &pngWallDecalVBO);
+
+    pngWallDecalTexture = 0;
+    pngWallDecalShader = 0;
+    pngWallDecalVAO = 0;
+    pngWallDecalVBO = 0;
+    pngWallDecalWidth = 0;
+    pngWallDecalHeight = 0;
+}
+
 void cleanupGraffitiRenderer()
 {
-    if (menuWarningTexture) glDeleteTextures(1, &menuWarningTexture);
-    if (menuWarningShader) glDeleteProgram(menuWarningShader);
-    if (menuWarningVAO) glDeleteVertexArrays(1, &menuWarningVAO);
-    if (menuWarningVBO) glDeleteBuffers(1, &menuWarningVBO);
+    if (menuWarningTexture)
+        glDeleteTextures(1, &menuWarningTexture);
+    if (menuWarningShader)
+        glDeleteProgram(menuWarningShader);
+    if (menuWarningVAO)
+        glDeleteVertexArrays(1, &menuWarningVAO);
+    if (menuWarningVBO)
+        glDeleteBuffers(1, &menuWarningVBO);
     menuWarningTexture = menuWarningShader = menuWarningVAO = menuWarningVBO = 0;
 
     if (menuGraffitiSolidTexture)
@@ -5355,24 +5748,43 @@ void renderMainMenu()
         -0.94f, 0.70f, -0.40f, 0.79f,
         glm::vec4(0.32f, 0.27f, 0.12f, 0.035f * flicker));
 
-    // Chromatic glitch title: cyan/green and red offsets.
-    const float glitchOffset = 4.0f / static_cast<float>(WIDTH);
+    // Intermittent RGB title glitch.
+    const float glitchSignal =
+        std::sin(time * 2.3f) * std::sin(time * 11.7f);
 
-    const float glitchOffsetY = 1.0f / static_cast<float>(HEIGHT);
+    const bool glitchActive = glitchSignal > 0.72f;
+
+    const float glitchOffset =
+        (3.0f + 5.0f * std::sin(time * 37.0f)) /
+        static_cast<float>(WIDTH);
+
+    const float glitchOffsetY =
+        std::sin(time * 29.0f) / static_cast<float>(HEIGHT);
+
     const float boldNudgeX = 1.1f / static_cast<float>(WIDTH);
 
-    drawHudTextAt(
-        "BACKROOMS", -0.55f - glitchOffset, 0.66f - glitchOffsetY, 0.0315f,
-        glm::vec4(1.0f, 0.08f, 0.28f, 0.80f));
+    if (glitchActive)
+    {
+        drawHudTextAt(
+            "BACKROOMS",
+            -0.55f - glitchOffset,
+            0.66f - glitchOffsetY,
+            0.0315f,
+            glm::vec4(1.0f, 0.08f, 0.28f, 0.80f));
 
-    drawHudTextAt(
-        "BACKROOMS", -0.55f + glitchOffset, 0.66f + glitchOffsetY, 0.0315f,
-        glm::vec4(0.05f, 1.0f, 0.55f, 0.80f));
+        drawHudTextAt(
+            "BACKROOMS",
+            -0.55f + glitchOffset,
+            0.66f + glitchOffsetY,
+            0.0315f,
+            glm::vec4(0.05f, 1.0f, 0.55f, 0.80f));
+    }
 
-    // Bold-faux title pass: crisp off-white core with subtle horizontal thickening.
+    // Always-visible title core.
     drawHudTextAt(
         "BACKROOMS", -0.55f, 0.66f, 0.0315f,
         glm::vec4(0.98f, 0.97f, 0.94f, 1.0f));
+
     drawHudTextAt(
         "BACKROOMS", -0.55f + boldNudgeX, 0.66f, 0.0315f,
         glm::vec4(0.98f, 0.97f, 0.94f, 0.85f));
@@ -5755,54 +6167,121 @@ void updatePlayerWindowTitle()
 // 3D MAIN MENU BACKROOMS CORRIDOR
 // ============================================================
 
-void renderMenuCorridor(unsigned int shader, float time)
+void renderMenuCorridor(unsigned int shader, float time, const glm::mat4 &view, const glm::mat4 &projection)
 {
     glUseProgram(shader);
 
     glUniform1i(glGetUniformLocation(shader, "environmentTexture"), 0);
     glUniform3f(glGetUniformLocation(shader, "viewPos"), 0.0f, 1.6f, 5.5f);
 
+    // Keep general menu illumination steady.
+    const float roomFlicker = 0.46f;
+
     glUniform1f(
         glGetUniformLocation(shader, "roomLightIntensity"),
-        0.76f + 0.10f * std::sin(time * 5.0f));
+        roomFlicker);
 
     glUniform1f(glGetUniformLocation(shader, "fluorescentTime"), time);
     glUniform3f(glGetUniformLocation(shader, "fogColor"), 0.13f, 0.12f, 0.085f);
-    glUniform1f(glGetUniformLocation(shader, "fogStart"), 8.0f);
-    glUniform1f(glGetUniformLocation(shader, "fogEnd"), 38.0f);
+    glUniform1f(glGetUniformLocation(shader, "fogStart"), 7.0f);
+    glUniform1f(glGetUniformLocation(shader, "fogEnd"), 34.0f);
     glUniform1i(glGetUniformLocation(shader, "fogEnabled"), 1);
     glUniform1i(glGetUniformLocation(shader, "flashlightEnabled"), 0);
 
-    drawCube(shader, glm::vec3(0.0f, -0.12f, -15.0f),
-             glm::vec3(10.0f, 0.24f, 42.0f), glm::vec3(1.0f),
-             carpetTexture, glm::vec2(2.0f, 18.0f));
+    // Isolate menu lighting to the six right-corridor fixtures.
+    glUniform1i(glGetUniformLocation(shader, "menuLightingActive"), 1);
+    glUniform1i(glGetUniformLocation(shader, "ceilingLightCount"), 6);
 
-    drawCube(shader, glm::vec3(0.0f, 3.45f, -15.0f),
-             glm::vec3(10.0f, 0.24f, 42.0f), glm::vec3(1.0f),
-             ceilingTexture, glm::vec2(2.0f, 18.0f));
+    float menuFlicker[6] = {};
 
-    drawCube(shader, glm::vec3(-5.0f, 1.65f, -15.0f),
-             glm::vec3(0.22f, 3.3f, 42.0f), glm::vec3(1.0f),
-             wallpaperTexture, glm::vec2(1.0f, 12.0f));
+    // Upload every light before drawing any corridor surfaces.
+    for (int i = 0; i < 6; ++i)
+    {
+        const float z = 1.0f - static_cast<float>(i) * 6.0f;
+        const float phase = static_cast<float>(i) * 1.83f;
 
-    drawCube(shader, glm::vec3(5.0f, 1.65f, -15.0f),
-             glm::vec3(0.22f, 3.3f, 42.0f), glm::vec3(1.0f),
-             wallpaperTexture, glm::vec2(1.0f, 12.0f));
+        float flicker =
+            0.93f +
+            0.018f * std::sin(time * 13.0f + phase);
 
-    drawCube(shader, glm::vec3(0.0f, 1.65f, -36.0f),
-             glm::vec3(10.0f, 3.3f, 0.25f), glm::vec3(1.0f),
+        const float faultCycle = std::fmod(
+            time + static_cast<float>(i) * 1.71f,
+            8.5f + static_cast<float>(i) * 0.43f);
+
+        if (faultCycle < 0.045f)
+            flicker = 0.025f;
+        else if (faultCycle < 0.095f)
+            flicker = 0.24f;
+        else if (faultCycle < 0.135f)
+            flicker = 0.78f;
+        else if (faultCycle < 0.175f)
+            flicker = 0.10f;
+
+        menuFlicker[i] = std::clamp(flicker, 0.02f, 1.0f);
+
+        const std::string positionName =
+            "ceilingLightPositions[" + std::to_string(i) + "]";
+        const std::string flickerName =
+            "menuCeilingLightFlicker[" + std::to_string(i) + "]";
+
+        glUniform3f(
+            glGetUniformLocation(shader, positionName.c_str()),
+            5.4f, 3.05f, z);
+
+        glUniform1f(
+            glGetUniformLocation(shader, flickerName.c_str()),
+            menuFlicker[i]);
+    }
+
+    // Wide stained-carpet room.
+    drawCube(shader, glm::vec3(0.0f, -0.12f, -17.0f),
+             glm::vec3(18.0f, 0.24f, 46.0f), glm::vec3(1.0f),
+             carpetTexture, glm::vec2(4.0f, 20.0f));
+
+    // Low Backrooms ceiling.
+    drawCube(shader, glm::vec3(0.0f, 3.45f, -17.0f),
+             glm::vec3(18.0f, 0.24f, 46.0f), glm::vec3(1.0f),
+             ceilingTexture, glm::vec2(4.0f, 20.0f));
+
+    // Outer walls.
+    drawCube(shader, glm::vec3(-9.0f, 1.65f, -17.0f),
+             glm::vec3(0.22f, 3.3f, 46.0f), glm::vec3(1.0f),
+             wallpaperTexture, glm::vec2(1.0f, 14.0f));
+
+    drawCube(shader, glm::vec3(9.0f, 1.65f, -17.0f),
+             glm::vec3(0.22f, 3.3f, 46.0f), glm::vec3(1.0f),
+             wallpaperTexture, glm::vec2(1.0f, 14.0f));
+
+    // Rear wall.
+    drawCube(shader, glm::vec3(0.0f, 1.65f, -40.0f),
+             glm::vec3(18.0f, 3.3f, 0.25f), glm::vec3(1.0f),
+             wallpaperTexture, glm::vec2(5.0f, 1.0f));
+
+    // Large offset partition wall, leaving the right side open.
+    drawCube(shader, glm::vec3(-3.5f, 1.65f, -10.0f),
+             glm::vec3(11.0f, 3.3f, 0.24f), glm::vec3(1.0f),
              wallpaperTexture, glm::vec2(3.0f, 1.0f));
 
-    for (int i = 0; i < 7; ++i)
+    // Draw the six fluorescent fixtures using their uploaded brightness.
+    for (int i = 0; i < 6; ++i)
     {
-        const float z = 2.0f - static_cast<float>(i) * 5.5f;
-        const float flicker = 0.84f + 0.16f *
-                                          std::sin(time * 8.0f + static_cast<float>(i) * 1.7f);
+        const float z = 1.0f - static_cast<float>(i) * 6.0f;
 
-        drawCube(shader, glm::vec3(0.0f, 3.28f, z),
-                 glm::vec3(1.65f, 0.055f, 0.48f), glm::vec3(flicker),
+        drawCube(shader, glm::vec3(5.4f, 3.28f, z),
+                 glm::vec3(1.8f, 0.055f, 0.55f),
+                 glm::vec3(menuFlicker[i]),
                  lightTexture, glm::vec2(1.0f), true);
     }
+
+    // Exact original PNG, mounted on the front face of the menu partition.
+    drawPngWallDecal(
+        view,
+        projection,
+        glm::vec3(-4.0f, 1.65f, -9.88f),
+        glm::vec3(0.0f, 0.0f, 1.0f),
+        glm::vec3(1.0f, 0.0f, 0.0f),
+        4.4f,
+        10.5f);
 }
 
 int main()
@@ -5901,6 +6380,7 @@ int main()
         setupFlashlightIconRenderer();
         setupHudFontRenderer();
         setupGraffitiRenderer();
+        setupPngWallDecalRenderer();
         setupMenuGraffitiFont();
         setupMenuWarningTexture();
         // Stage 3.6 post-processing resources.
@@ -6494,8 +6974,7 @@ int main()
 
             if (menuSceneActive)
             {
-                renderMenuCorridor(shader, currentFrame);
-                drawMenuWarningTexture(view, projection);
+                renderMenuCorridor(shader, currentFrame, view, projection);
             }
             else
             {
@@ -6562,8 +7041,32 @@ int main()
                 }
 
                 glUseProgram(shader);
-                renderRoom(shader, frustumPlanes);
+
+                // Restore normal gameplay ceiling lighting.
+                glUniform1i(
+                    glGetUniformLocation(shader, "menuLightingActive"),
+                    0);
+
+                glUniform1i(
+                    glGetUniformLocation(shader, "ceilingLightCount"),
+                    static_cast<int>(ceilingLightPositions.size()));
+
+                for (int i = 0;
+                     i < static_cast<int>(ceilingLightPositions.size());
+                     ++i)
+                {
+                    const std::string lightName =
+                        "ceilingLightPositions[" + std::to_string(i) + "]";
+
+                    glUniform3fv(
+                        glGetUniformLocation(shader, lightName.c_str()),
+                        1,
+                        glm::value_ptr(ceilingLightPositions[i]));
+                }
+
+                renderRoom(shader, frustumPlanes, currentFrame);
                 drawWallGraffiti(view, projection);
+
 
                 // STAGE 8.5 - RENDER OFFICE FURNITURE
                 for (const FurniturePlacement &furniture : officeFurniture)

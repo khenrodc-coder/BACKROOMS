@@ -37,6 +37,8 @@ uniform int fogEnabled;
 
 uniform int ceilingLightCount;
 uniform vec3 ceilingLightPositions[MAX_CEILING_LIGHTS];
+uniform int menuLightingActive;
+uniform float menuCeilingLightFlicker[6];
 
 // ============================================================
 // PROCEDURAL ENVIRONMENT WEAR
@@ -391,17 +393,41 @@ void main()
             distanceToLight
         );
 
-        // Each fluorescent light has a slightly different flicker pattern.
-float lightPhase = dot(
-    ceilingLightPositions[i].xz,
-    vec2(1.73, 2.41)
-);
+        float lightPhase = dot(
+            ceilingLightPositions[i].xz,
+            vec2(1.73, 2.41)
+        );
 
-float individualFlicker =
-    1.0 +
-    sin(fluorescentTime * 1.7 + lightPhase) * 0.018 +
-    sin(fluorescentTime * 4.3 + lightPhase * 1.7) * 0.009;
+        float individualFlicker = 1.0;
 
+        if (menuLightingActive == 1)
+        {
+            individualFlicker = menuCeilingLightFlicker[i];
+        }
+        else
+        {
+            // Preserve the existing gameplay flicker behavior.
+            float lampSeed = floor(lightPhase * 17.0);
+
+            float eventCycle = mod(
+                fluorescentTime * (1.0 + fract(lampSeed * 0.137) * 0.35)
+                    + lampSeed * 2.71,
+                7.0 + fract(lampSeed * 0.071) * 3.0
+            );
+
+            if (eventCycle < 0.045)
+                individualFlicker = 0.025;
+            else if (eventCycle < 0.085)
+                individualFlicker = 0.30;
+            else if (eventCycle < 0.12)
+                individualFlicker = 0.82;
+            else if (eventCycle < 0.15)
+                individualFlicker = 0.12;
+
+            individualFlicker *=
+                1.0 +
+                sin(fluorescentTime * 21.0 + lightPhase) * 0.025;
+        }
         float localIntensity =
             diffuse *
             attenuation *
