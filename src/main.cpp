@@ -1954,7 +1954,8 @@ float calculateCeilingLightFlicker(glm::vec3 position, float time)
 void renderRoom(
     unsigned int shader,
     const glm::vec4 frustumPlanes[6],
-    float fluorescentTime)
+    float fluorescentTime,
+    bool fluorescentBlackout)
 {
     constexpr float RENDER_DISTANCE = 35.0f;
     constexpr float RENDER_DISTANCE_SQUARED =
@@ -2038,7 +2039,7 @@ void renderRoom(
                         shader,
                         {x, 3.91f, z},
                         {1.3f, 0.04f, 1.3f},
-                        glm::vec3(panelFlicker),
+                        fluorescentBlackout ? glm::vec3(0.005f) : glm::vec3(panelFlicker),
                         lightTexture,
                         {1.0f, 1.0f},
                         true);
@@ -6597,6 +6598,7 @@ int main()
         std::cout << "STAMINA  - Sprint drains it; walking restores it\n";
 
         float lastFrame = 0.0f;
+        float gameplayElapsedTime = 0.0f;
 
         while (!glfwWindowShouldClose(window))
         {
@@ -6635,6 +6637,15 @@ int main()
             const bool gameplayActive =
                 !gameOver && !victory && !mainMenuActive &&
                 !pauseMenuActive && !optionsMenuActive && !inventoryOpen;
+
+            if (gameplayActive)
+                gameplayElapsedTime += deltaTime;
+
+            const float blackoutCycle =
+                std::fmod(gameplayElapsedTime, 240.0f);
+
+            const bool fluorescentBlackout =
+                blackoutCycle >= 120.0f;
 
             // ========================================================
             // STAGE 4.5 - CALCULATE ENVIRONMENTAL WALL DENSITY
@@ -6862,6 +6873,10 @@ int main()
             fluorescentIntensity *=
                 getHorrorLightingMultiplier(currentFrame);
 
+            // Complete fluorescent blackout after two minutes.
+            if (fluorescentBlackout)
+                fluorescentIntensity = 0.0f;
+
             glUniform1f(
                 glGetUniformLocation(
                     shader,
@@ -7064,7 +7079,7 @@ int main()
                         glm::value_ptr(ceilingLightPositions[i]));
                 }
 
-                renderRoom(shader, frustumPlanes, currentFrame);
+                renderRoom(shader, frustumPlanes, currentFrame, fluorescentBlackout);
                 drawWallGraffiti(view, projection);
 
 
