@@ -57,15 +57,13 @@ bool AudioManager::initialize(const std::string &audioDirectory)
     const std::string roomHumPath =
         ambienceDirectory + "room_hum.wav";
 
+    const std::string mainMenuMusicPath =
+        audioDirectory + "/music/main_menu_bgm.mp3";
+
     // Stage 6.2 - Dedicated enemy proximity ambience.
     const std::string enemyProximityPath =
         ambienceDirectory + "enemy_proximity.mp3";
-
-    // Real fluorescent light recording from Pixabay.
-    const std::string fluorescentPath =
-        ambienceDirectory + "fluorescent_buzz_pixabay.mp3";
-
-    footstepsPath =
+footstepsPath =
         sfxDirectory + "distant_footsteps.wav";
 
     distantNoisePath =
@@ -138,6 +136,37 @@ bool AudioManager::initialize(const std::string &audioDirectory)
             << std::endl;
     };
 
+    // Main menu background music (loaded but started only when the menu is active).
+    if (std::filesystem::exists(mainMenuMusicPath))
+    {
+        ma_result musicResult = ma_sound_init_from_file(
+            &engine,
+            mainMenuMusicPath.c_str(),
+            MA_SOUND_FLAG_NO_SPATIALIZATION,
+            nullptr,
+            nullptr,
+            &mainMenuMusic);
+
+        if (musicResult == MA_SUCCESS)
+        {
+            mainMenuMusicInitialized = true;
+            ma_sound_set_looping(&mainMenuMusic, MA_TRUE);
+            ma_sound_set_volume(&mainMenuMusic, 0.45f);
+            std::cout << "[AUDIO] Main menu music loaded: "
+                      << mainMenuMusicPath << std::endl;
+        }
+        else
+        {
+            std::cerr << "[AUDIO WARNING] Could not load main menu music: "
+                      << ma_result_description(musicResult) << std::endl;
+        }
+    }
+    else
+    {
+        std::cerr << "[AUDIO WARNING] Missing main menu music: "
+                  << mainMenuMusicPath << std::endl;
+    }
+
     // Continuous room ambience.
     loadLoop(
         roomHumPath,
@@ -156,16 +185,7 @@ bool AudioManager::initialize(const std::string &audioDirectory)
         enemyProximityInitialized,
         0.0f,
         MA_SOUND_FLAG_NO_SPATIALIZATION);
-
-    // Fluorescent buzzing.
-    loadLoop(
-        fluorescentPath,
-        fluorescentBuzz,
-        fluorescentBuzzInitialized,
-        ambienceVolume * 0.65f,
-        0);
-
-    // ============================================================
+// ============================================================
     // STAGE 6.3 - LOAD ENEMY CHASE TRANSITION SOUND
     // ============================================================
 
@@ -562,15 +582,7 @@ void AudioManager::updateEnvironmentalAmbience(
     targetRoomHumVolume =
         ambienceVolume *
         (0.85f + wallDensity * 0.30f);
-
-    // Fluorescent buzzing becomes slightly more noticeable
-    // in enclosed areas.
-    targetFluorescentVolume =
-        ambienceVolume *
-        0.65f *
-        (0.90f + wallDensity * 0.20f);
-
-    // Smooth transitions between environmental sound levels.
+// Smooth transitions between environmental sound levels.
     const float transitionSpeed = 1.5f;
 
     const float blend = (std::min)(1.0f,
@@ -578,23 +590,12 @@ void AudioManager::updateEnvironmentalAmbience(
 
     currentRoomHumVolume +=
         (targetRoomHumVolume - currentRoomHumVolume) * blend;
-
-    currentFluorescentVolume +=
-        (targetFluorescentVolume - currentFluorescentVolume) * blend;
-
-    // Apply the updated levels to initialized sounds.
+// Apply the updated levels to initialized sounds.
     if (roomHumInitialized)
     {
         ma_sound_set_volume(
             &roomHum,
             currentRoomHumVolume);
-    }
-
-    if (fluorescentBuzzInitialized)
-    {
-        ma_sound_set_volume(
-            &fluorescentBuzz,
-            currentFluorescentVolume);
     }
 }
 
@@ -933,13 +934,31 @@ void AudioManager::setAmbienceVolume(float volume)
             &roomHum,
             ambienceVolume);
     }
+}
 
-    if (fluorescentBuzzInitialized)
+void AudioManager::setMainMenuMusicEnabled(bool enabled)
+{
+    if (!engineInitialized)
+        return;
+
+    if (enabled)
     {
-        ma_sound_set_volume(
-            &fluorescentBuzz,
-            ambienceVolume * 0.65f);
+if (mainMenuMusicInitialized && !ma_sound_is_playing(&mainMenuMusic))
+        {
+            ma_sound_seek_to_pcm_frame(&mainMenuMusic, 0);
+            ma_sound_start(&mainMenuMusic);
+            std::cout << "[AUDIO] Main menu music started." << std::endl;
+        }
     }
+    else
+    {
+        if (mainMenuMusicInitialized && ma_sound_is_playing(&mainMenuMusic))
+        {
+            ma_sound_stop(&mainMenuMusic);
+            ma_sound_seek_to_pcm_frame(&mainMenuMusic, 0);
+            std::cout << "[AUDIO] Main menu music stopped." << std::endl;
+        }
+}
 }
 
 // ============================================================
@@ -1065,6 +1084,12 @@ void AudioManager::shutdown()
     if (!engineInitialized)
         return;
 
+    if (mainMenuMusicInitialized)
+    {
+        ma_sound_uninit(&mainMenuMusic);
+        mainMenuMusicInitialized = false;
+    }
+
     if (roomHumInitialized)
     {
         ma_sound_uninit(&roomHum);
@@ -1091,14 +1116,7 @@ void AudioManager::shutdown()
         ma_sound_uninit(&chaseHeartbeatSound);
         chaseHeartbeatInitialized = false;
     }
-
-    if (fluorescentBuzzInitialized)
-    {
-        ma_sound_uninit(&fluorescentBuzz);
-        fluorescentBuzzInitialized = false;
-    }
-
-    if (eventSoundInitialized)
+if (eventSoundInitialized)
     {
         ma_sound_uninit(&eventSound);
         eventSoundInitialized = false;

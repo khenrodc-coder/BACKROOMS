@@ -57,6 +57,7 @@ public:
     void setMasterVolume(float volume);
     void setAmbienceVolume(float volume);
     void setSFXVolume(float volume);
+    void setMainMenuMusicEnabled(bool enabled);
 
     void shutdown();
 
@@ -68,8 +69,8 @@ private:
     float listenerPositionY = 0.0f;
     float listenerPositionZ = 0.0f;
 
+    ma_sound mainMenuMusic;
     ma_sound roomHum;
-    ma_sound fluorescentBuzz;
     ma_sound eventSound;
     ma_sound playerFootstepSound;
 
@@ -85,8 +86,8 @@ private:
     ma_sound playerBreathingFastSound;
 
     bool engineInitialized = false;
+    bool mainMenuMusicInitialized = false;
     bool roomHumInitialized = false;
-    bool fluorescentBuzzInitialized = false;
     bool eventSoundInitialized = false;
     bool playerFootstepInitialized = false;
     // Stage 6.2 - Enemy proximity ambience.
@@ -118,8 +119,6 @@ private:
     float currentRoomHumVolume = 0.35f;
     float targetRoomHumVolume = 0.35f;
 
-    float currentFluorescentVolume = 0.2275f;
-    float targetFluorescentVolume = 0.2275f;
 
     float eventTimer = 0.0f;
     float nextEventTime = 20.0f;

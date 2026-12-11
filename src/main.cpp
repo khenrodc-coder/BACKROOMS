@@ -6893,6 +6893,7 @@ int main()
             const bool menuSceneActive =
                 mainMenuActive ||
                 (optionsMenuActive && !controlsFromPause);
+            audio.setMainMenuMusicEnabled(menuSceneActive);
 
             const glm::vec3 renderCameraPosition =
                 menuSceneActive
